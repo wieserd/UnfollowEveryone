@@ -19,6 +19,17 @@
     layers: '#layers',
     main: 'main',
     sidebar: '[data-testid="sidebarColumn"], aside, nav, [role="tablist"]',
+    // Delete Posts selectors
+    tweetArticle: 'article[data-testid="tweet"]',
+    cellInnerDiv: '[data-testid="cellInnerDiv"]',
+    caretButton: '[data-testid="caret"]',
+    unretweetButton: '[data-testid="unretweet"]',
+    unretweetConfirm: '[data-testid="unretweetConfirm"]',
+    socialContext: '[data-testid="socialContext"]',
+    dropdown: '[data-testid="Dropdown"], [role="menu"], [data-base-ui-portal]',
+    menuItem: '[role="menuitem"]',
+    baseUi: '[id^="base-ui-"]',
+    xButtonSlot: 'x-button-slot, [class*="x-button-slot"], [data-slot="x-button-slot"], [data-testid*="x-button-slot"]',
   });
 
   const FOLLOWING_TEXT_RE = /^(following|unfollow|folge ich|entfolgen)$/i;
@@ -26,6 +37,13 @@
   const FOLLOW_TEXT_RE = /^(follow|follow back|folgen|zurückfolgen)$/i;
   const FOLLOW_ARIA_RE = /^(follow|folgen)\s+@/i;
   const CONFIRM_TEXT_RE = /^(unfollow|entfolgen)(\s+@[A-Za-z0-9_]{1,15})?$/i;
+
+  const DELETE_TEXT_RE = /^(delete|löschen)$/i;
+  const UNDO_REPOST_TEXT_RE = /^(undo repost|undo retweet|repost rückgängig.*|retweet rückgängig.*)$/i;
+  const MORE_ARIA_RE = /^(more|mehr|menu|options)$/i;
+  const REPOSTED_CONTEXT_RE = /(you reposted|you retweeted|du hast repostet|du hast retweetet)/i;
+  const NON_MENU_ACTION_RE = /\b(reply|replies|retweet|repost|unretweet|like|unlike|bookmark|share|grok|analytics|view post analytics)\b/i;
+  const PROFILE_SUB_TABS = new Set(['with_replies', 'replies', 'media', 'highlights']);
 
   const RESERVED_PATHS = new Set([
     'i',
@@ -63,6 +81,17 @@
     scrollWaitMs: 2000,
   });
 
+  const DEFAULT_DELETE_CONFIG = Object.freeze({
+    delaySeconds: 1.5,
+    retryLimit: 10,
+    maxDeletes: 0,
+    undoReposts: true,
+    excludeKeywords: '',
+    dryRun: false,
+    enableJitter: true,
+    scrollWaitMs: 2000,
+  });
+
   const MAX_LOGS = 50;
 
   /**
@@ -92,6 +121,45 @@
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Extracts the profile handle if urlString is a user profile posts page on x.com or twitter.com.
+   */
+  function getProfileHandleFromUrl(urlString) {
+    if (typeof urlString !== 'string' || !urlString) return '';
+    try {
+      const parsed = new URL(urlString);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'x.com' && host !== 'www.x.com' && host !== 'twitter.com' && host !== 'www.twitter.com') {
+        return '';
+      }
+      const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+      const segments = trimmedPath.split('/').filter(Boolean);
+      if (segments.length === 0 || segments.length > 2) {
+        return '';
+      }
+      const handle = segments[0];
+      if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) {
+        return '';
+      }
+      if (RESERVED_PATHS.has(handle.toLowerCase())) {
+        return '';
+      }
+      if (segments.length === 2 && !PROFILE_SUB_TABS.has(segments[1].toLowerCase())) {
+        return '';
+      }
+      return handle;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Returns true if urlString points to a user's profile posts/replies/media/highlights page.
+   */
+  function isProfilePostsPage(urlString) {
+    return Boolean(getProfileHandleFromUrl(urlString));
   }
 
   /**
@@ -418,34 +486,385 @@
     return false;
   }
 
+  /**
+   * Finds post elements inside rootEl (article[data-testid="tweet"], article, or post cellInnerDiv).
+   */
+  function findPostElements(rootEl, doc, win) {
+    const scope = rootEl || doc;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return [];
+
+    const seen = new Set();
+    const results = [];
+    const addPost = (el) => {
+      if (!el || seen.has(el)) return;
+      if (!isElementVisible(el, win)) return;
+      seen.add(el);
+      results.push(el);
+    };
+
+    const tweetArticles = scope.querySelectorAll(SELECTORS.tweetArticle);
+    for (const el of tweetArticles) {
+      addPost(el);
+    }
+    if (results.length > 0) return results;
+
+    const articles = scope.querySelectorAll('article');
+    for (const el of articles) {
+      addPost(el);
+    }
+    if (results.length > 0) return results;
+
+    const cells = scope.querySelectorAll(SELECTORS.cellInnerDiv);
+    for (const cell of cells) {
+      if (!cell || typeof cell.querySelector !== 'function') continue;
+      const looksLikePost = Boolean(
+        cell.querySelector('a[href*="/status/"]') ||
+          cell.querySelector(SELECTORS.caretButton) ||
+          cell.querySelector(SELECTORS.xButtonSlot) ||
+          cell.querySelector('button[aria-label="More"], [role="button"][aria-label="More"]')
+      );
+      if (looksLikePost) {
+        addPost(cell);
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Extracts a stable tweet status key (`status:<id>`) from a post element if present.
+   */
+  function getPostKey(postEl) {
+    if (!postEl || typeof postEl.querySelectorAll !== 'function') return '';
+    const links = postEl.querySelectorAll('a[href*="/status/"]');
+    for (const link of links) {
+      const href = typeof link.getAttribute === 'function' ? link.getAttribute('href') || '' : '';
+      const match = /\/status\/(\d+)/.exec(href);
+      if (match) {
+        return `status:${match[1]}`;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Finds the active unretweet/undo-repost button on a reposted post element.
+   */
+  function findUnretweetButton(postEl, win) {
+    if (!postEl) return null;
+    if (typeof postEl.querySelector === 'function') {
+      const explicit = postEl.querySelector(SELECTORS.unretweetButton);
+      if (explicit && isElementVisible(explicit, win)) {
+        return explicit;
+      }
+    }
+    if (typeof postEl.querySelectorAll === 'function') {
+      const ariaBtns = postEl.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+      for (const btn of ariaBtns) {
+        if (!isElementVisible(btn, win)) continue;
+        const aria = typeof btn.getAttribute === 'function' ? btn.getAttribute('aria-label') || '' : '';
+        if (/reposted|retweeted/i.test(aria)) {
+          return btn;
+        }
+      }
+    }
+    if (typeof postEl.querySelector === 'function') {
+      const ctx = postEl.querySelector(SELECTORS.socialContext);
+      const ctxText = (ctx && ctx.textContent) || '';
+      if (REPOSTED_CONTEXT_RE.test(ctxText)) {
+        const retweetBtn =
+          postEl.querySelector('[data-testid="retweet"]') ||
+          postEl.querySelector('button[aria-label*="Repost" i], [role="button"][aria-label*="Repost" i]');
+        if (retweetBtn && isElementVisible(retweetBtn, win)) {
+          return retweetBtn;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Finds the "Undo repost" confirmation menu item/button after clicking unretweet.
+   */
+  function findUndoRepostConfirm(doc, win) {
+    if (!doc) return null;
+    if (typeof doc.querySelector === 'function') {
+      const explicit = doc.querySelector(SELECTORS.unretweetConfirm);
+      if (explicit && isElementVisible(explicit, win)) {
+        return explicit;
+      }
+    }
+    if (typeof doc.querySelectorAll === 'function') {
+      const containers = [
+        ...Array.from(doc.querySelectorAll(SELECTORS.dropdown)),
+        ...Array.from(doc.querySelectorAll(SELECTORS.layers)),
+      ];
+      for (const container of containers) {
+        if (!container || typeof container.querySelectorAll !== 'function') continue;
+        const items = container.querySelectorAll(`${SELECTORS.menuItem}, ${SELECTORS.baseUi}, button, [role="button"]`);
+        for (const item of items) {
+          if (!isElementVisible(item, win)) continue;
+          if (typeof item.closest === 'function' && item.closest('article')) continue;
+          const text = ((item && item.textContent) || '').trim();
+          if (UNDO_REPOST_TEXT_RE.test(text)) {
+            const target =
+              typeof item.closest === 'function'
+                ? item.closest(`${SELECTORS.menuItem}, ${SELECTORS.baseUi}, button, [role="button"]`) || item
+                : item;
+            if (isElementVisible(target, win)) return target;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function resolveClickableMenuTrigger(rawEl) {
+    if (!rawEl) return null;
+    if (typeof rawEl.closest === 'function') {
+      const ancestorBtn = rawEl.closest('button, [role="button"]');
+      if (ancestorBtn) return ancestorBtn;
+    }
+    if (typeof rawEl.querySelector === 'function') {
+      const childBtn = rawEl.querySelector('button, [role="button"]');
+      if (childBtn) return childBtn;
+    }
+    return rawEl;
+  }
+
+  function isNonMenuPostAction(btn) {
+    if (!btn || typeof btn.getAttribute !== 'function') return false;
+    const tid = btn.getAttribute('data-testid') || '';
+    const aria = btn.getAttribute('aria-label') || '';
+    return NON_MENU_ACTION_RE.test(tid) || NON_MENU_ACTION_RE.test(aria);
+  }
+
+  /**
+   * Finds the post options ("More" / caret / x-button-slot) menu trigger inside a post element.
+   */
+  function findPostMenuButton(postEl, win) {
+    if (!postEl) return null;
+
+    if (typeof postEl.querySelector === 'function') {
+      const caret = postEl.querySelector(SELECTORS.caretButton);
+      if (caret && isElementVisible(caret, win)) {
+        return resolveClickableMenuTrigger(caret);
+      }
+    }
+
+    if (typeof postEl.querySelectorAll === 'function') {
+      const hasPopupBtns = postEl.querySelectorAll(
+        'button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"], button[aria-label], [role="button"][aria-label]'
+      );
+      for (const raw of hasPopupBtns) {
+        const btn = resolveClickableMenuTrigger(raw);
+        if (!btn || !isElementVisible(btn, win) || isNonMenuPostAction(btn)) continue;
+        const hasPopup = typeof btn.getAttribute === 'function' && btn.getAttribute('aria-haspopup') === 'menu';
+        const aria = typeof btn.getAttribute === 'function' ? (btn.getAttribute('aria-label') || '').trim() : '';
+        if (hasPopup || MORE_ARIA_RE.test(aria)) {
+          return btn;
+        }
+      }
+
+      const slots = postEl.querySelectorAll(SELECTORS.xButtonSlot);
+      let fallbackSlotBtn = null;
+      for (const slot of slots) {
+        const btn = resolveClickableMenuTrigger(slot);
+        if (!btn || !isElementVisible(btn, win) || isNonMenuPostAction(btn)) continue;
+        const hasPopup = typeof btn.getAttribute === 'function' && btn.getAttribute('aria-haspopup') === 'menu';
+        const aria = typeof btn.getAttribute === 'function' ? (btn.getAttribute('aria-label') || '').trim() : '';
+        if (hasPopup || MORE_ARIA_RE.test(aria)) {
+          return btn;
+        }
+        if (!fallbackSlotBtn) {
+          fallbackSlotBtn = btn;
+        }
+      }
+      if (fallbackSlotBtn) return fallbackSlotBtn;
+    }
+
+    return null;
+  }
+
+  function resolveDeleteClickable(el, win) {
+    if (!el) return null;
+    const target =
+      typeof el.closest === 'function'
+        ? el.closest(`${SELECTORS.menuItem}, ${SELECTORS.baseUi}, button, [role="button"]`) || el
+        : el;
+    return isElementVisible(target, win) ? target : null;
+  }
+
+  /**
+   * Finds the "Delete" menu item in an open dropdown/Base-UI/Tailwind portal menu.
+   */
+  function findDeleteMenuItem(doc, win) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+
+    // Priority 1: Classic [role="menuitem"]
+    const menuItems = doc.querySelectorAll(SELECTORS.menuItem);
+    for (const item of menuItems) {
+      if (!isElementVisible(item, win)) continue;
+      const text = ((item && item.textContent) || '').trim();
+      if (DELETE_TEXT_RE.test(text)) {
+        return item;
+      }
+    }
+
+    // Priority 2: Base UI elements ([id^="base-ui-"], e.g. id="base-ui-_r_1ec_")
+    const baseUiNodes = doc.querySelectorAll(SELECTORS.baseUi);
+    for (const node of baseUiNodes) {
+      if (!isElementVisible(node, win)) continue;
+      if (typeof node.closest === 'function' && node.closest('article')) continue;
+      const text = ((node && node.textContent) || '').trim();
+      if (DELETE_TEXT_RE.test(text)) {
+        const target = resolveDeleteClickable(node, win);
+        if (target) return target;
+      }
+    }
+
+    // Priority 3: Tailwind inner label (.relative.min-w-0.flex-1) or dropdown/#layers portal
+    const fallbackNodes = [
+      ...Array.from(doc.querySelectorAll('.relative.min-w-0.flex-1')),
+      ...Array.from(
+        doc.querySelectorAll(
+          `${SELECTORS.dropdown} button, ${SELECTORS.dropdown} [role="button"], ${SELECTORS.dropdown} div, ${SELECTORS.dropdown} span, ${SELECTORS.layers} button, ${SELECTORS.layers} [role="button"]`
+        )
+      ),
+    ];
+    for (const node of fallbackNodes) {
+      if (!isElementVisible(node, win)) continue;
+      if (typeof node.closest === 'function' && node.closest('article')) continue;
+      const text = ((node && node.textContent) || '').trim();
+      if (DELETE_TEXT_RE.test(text)) {
+        const target = resolveDeleteClickable(node, win);
+        if (target) return target;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Finds the confirmation "Delete" button inside X's confirmation sheet or portal dialog.
+   */
+  function findDeleteConfirmButton(doc, clickedMenuItem, win) {
+    if (!doc) return null;
+
+    if (typeof doc.querySelector === 'function') {
+      const explicit = doc.querySelector(SELECTORS.confirmButton);
+      if (explicit && explicit !== clickedMenuItem && isElementVisible(explicit, win)) {
+        return explicit;
+      }
+    }
+
+    if (typeof doc.querySelectorAll === 'function') {
+      const dialogs = doc.querySelectorAll(SELECTORS.dialog);
+      for (const dialog of dialogs) {
+        if (!dialog || typeof dialog.querySelectorAll !== 'function') continue;
+        const buttons = dialog.querySelectorAll('button, [role="button"]');
+        for (const btn of buttons) {
+          if (btn === clickedMenuItem) continue;
+          if (typeof btn.closest === 'function' && btn.closest('article')) continue;
+          if (!isElementVisible(btn, win)) continue;
+          const text = ((btn && btn.textContent) || '').trim();
+          if (DELETE_TEXT_RE.test(text)) {
+            return btn;
+          }
+        }
+      }
+
+      const portalButtons = doc.querySelectorAll(
+        `${SELECTORS.layers} button, ${SELECTORS.layers} [role="button"], ${SELECTORS.baseUi} button, ${SELECTORS.baseUi} [role="button"], button, [role="button"]`
+      );
+      for (const btn of portalButtons) {
+        if (btn === clickedMenuItem) continue;
+        if (typeof btn.getAttribute === 'function' && btn.getAttribute('role') === 'menuitem') continue;
+        if (typeof btn.closest === 'function') {
+          if (btn.closest(SELECTORS.main) || btn.closest('article')) continue;
+          if (btn.closest(SELECTORS.sidebar) || btn.closest('header')) continue;
+        }
+        if (!isElementVisible(btn, win)) continue;
+        const text = ((btn && btn.textContent) || '').trim();
+        if (DELETE_TEXT_RE.test(text)) {
+          return btn;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function parseExcludeKeywords(rawText) {
+    if (typeof rawText !== 'string' || !rawText.trim()) return [];
+    return rawText
+      .split(/[\n,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function dismissOpenMenu(doc, win) {
+    if (typeof KeyboardEvent === 'function') {
+      try {
+        const evt = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          bubbles: true,
+        });
+        if (doc && typeof doc.dispatchEvent === 'function') doc.dispatchEvent(evt);
+        if (win && typeof win.dispatchEvent === 'function') win.dispatchEvent(evt);
+      } catch {
+        // Ignore synthetic keyboard event errors.
+      }
+    }
+  }
+
   function formatTime() {
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   }
 
-  function sanitizeConfig(raw) {
+  function sanitizeBaseConfig(raw, defaults) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const delay = Number(src.delaySeconds);
     const retry = Number(src.retryLimit);
-    const max = Number(src.maxUnfollows);
     const scrollWait = Number(src.scrollWaitMs);
     return {
-      delaySeconds: Number.isFinite(delay) && delay >= 0 ? Math.min(delay, 60) : DEFAULT_CONFIG.delaySeconds,
-      retryLimit: Number.isFinite(retry) && retry >= 1 ? Math.floor(retry) : DEFAULT_CONFIG.retryLimit,
+      delaySeconds: Number.isFinite(delay) && delay >= 0 ? Math.min(delay, 60) : defaults.delaySeconds,
+      retryLimit: Number.isFinite(retry) && retry >= 1 ? Math.floor(retry) : defaults.retryLimit,
+      dryRun: Boolean(src.dryRun),
+      enableJitter: src.enableJitter === undefined ? defaults.enableJitter : Boolean(src.enableJitter),
+      scrollWaitMs: Number.isFinite(scrollWait) && scrollWait >= 0 ? scrollWait : defaults.scrollWaitMs,
+    };
+  }
+
+  function sanitizeConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const max = Number(src.maxUnfollows);
+    return {
+      ...sanitizeBaseConfig(src, DEFAULT_CONFIG),
       maxUnfollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
       skipFollowers: Boolean(src.skipFollowers),
       whitelist: typeof src.whitelist === 'string' ? src.whitelist : '',
-      dryRun: Boolean(src.dryRun),
-      enableJitter: src.enableJitter === undefined ? DEFAULT_CONFIG.enableJitter : Boolean(src.enableJitter),
-      scrollWaitMs: Number.isFinite(scrollWait) && scrollWait >= 0 ? scrollWait : DEFAULT_CONFIG.scrollWaitMs,
+    };
+  }
+
+  function sanitizeDeleteConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const max = Number(src.maxDeletes);
+    return {
+      ...sanitizeBaseConfig(src, DEFAULT_DELETE_CONFIG),
+      maxDeletes: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
+      undoReposts: src.undoReposts === undefined ? DEFAULT_DELETE_CONFIG.undoReposts : Boolean(src.undoReposts),
+      excludeKeywords: typeof src.excludeKeywords === 'string' ? src.excludeKeywords : '',
     };
   }
 
   /**
-   * Creates the sequential unfollow controller with injectable DOM/timer dependencies.
+   * Shared sequential loop/lifecycle controller used by Unfollow and Delete Posts modes.
    */
-  function createUnfollowController(deps = {}) {
+  function createLoopController(deps = {}, spec) {
     const doc = deps.doc || (typeof document !== 'undefined' ? document : null);
     const win = deps.win || (typeof window !== 'undefined' ? window : null);
     const onStateChange = typeof deps.onStateChange === 'function' ? deps.onStateChange : () => {};
@@ -462,14 +881,9 @@
 
     let state = {
       status: 'idle',
-      message: 'Ready on your Following page.',
-      stats: {
-        unfollowed: 0,
-        skippedWhitelist: 0,
-        skippedFollowers: 0,
-        failed: 0,
-      },
-      config: { ...DEFAULT_CONFIG },
+      message: spec.readyMessage,
+      stats: { ...spec.initialStats },
+      config: { ...spec.defaultConfig },
       logs: [],
     };
 
@@ -530,32 +944,19 @@
       return !stopRequested && token === runToken;
     }
 
-    async function waitForConfirmOrUnfollowed(token, button, cell, userId, timeoutMs = 3000) {
-      const interval = 100;
+    async function pollUntil(token, timeoutMs, intervalMs, probe) {
       let elapsed = 0;
       while (elapsed <= timeoutMs) {
-        if (stopRequested || token !== runToken) return { confirmBtn: null, alreadyUnfollowed: false };
-        const confirmBtn = findConfirmButton(doc, button, win);
-        if (confirmBtn) return { confirmBtn, alreadyUnfollowed: false };
-        if (isButtonUnfollowed(button, cell, userId, doc)) {
-          return { confirmBtn: null, alreadyUnfollowed: true };
+        if (stopRequested || token !== runToken) return { aborted: true, result: null };
+        const result = probe(elapsed);
+        if (result !== null && result !== undefined && result !== false) {
+          return { aborted: false, result };
         }
         if (elapsed >= timeoutMs) break;
-        await sleepFn(interval);
-        elapsed += interval;
+        await sleepFn(intervalMs);
+        elapsed += intervalMs;
       }
-      return { confirmBtn: null, alreadyUnfollowed: false };
-    }
-
-    async function waitForConfirmDismiss(token, clickedButton, timeoutMs = 2000) {
-      const interval = 100;
-      let elapsed = 0;
-      while (elapsed < timeoutMs) {
-        if (stopRequested || token !== runToken) return;
-        if (!findConfirmButton(doc, clickedButton, win)) return;
-        await sleepFn(interval);
-        elapsed += interval;
-      }
+      return { aborted: false, result: null };
     }
 
     function setPausedState(status, message, logText) {
@@ -625,7 +1026,6 @@
     async function performScrollRefresh(attempt, token) {
       const { maxScrollHeight, currentY, viewH } = getScrollMetrics();
       if (attempt >= 2) {
-        // Nudge up slightly then back to bottom so X's infinite scroll observer re-triggers.
         scrollByAmount(-350);
         if (!(await interruptibleSleep(250, token))) return false;
         scrollToBottom();
@@ -639,8 +1039,8 @@
       return true;
     }
 
-    function getRowAdvanceHeight(cell, button, fallbackHeight) {
-      const target = cell || button;
+    function getRowAdvanceHeight(elA, elB, fallbackHeight) {
+      const target = elA || elB;
       if (target && typeof target.getBoundingClientRect === 'function') {
         try {
           const rect = target.getBoundingClientRect();
@@ -654,207 +1054,122 @@
       return fallbackHeight;
     }
 
+    function scrollTargetIntoView(target) {
+      try {
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      } catch {
+        try {
+          target.scrollIntoView(true);
+        } catch {
+          // Ignore scrollIntoView errors.
+        }
+      }
+    }
+
     async function runLoop(token, cfg) {
-      const whitelistSet = parseWhitelist(cfg.whitelist);
-      const processedKeys = new Set();
-      const processedElements = new WeakSet();
+      const session = spec.createSession(cfg);
       let retryCount = 0;
       let spinnerWaits = 0;
 
-      const getKey = (btn) => {
-        const uid = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-testid') || '' : '';
-        if (uid) return uid;
-        const info = extractUserInfo(btn);
-        return info.handle ? `@${info.handle}` : '';
-      };
-
-      const markProcessed = (btn, key) => {
-        processedElements.add(btn);
-        if (key) {
-          processedKeys.add(key);
-        }
-      };
-
-      const isAlreadyProcessed = (btn, key) => {
-        if (processedElements.has(btn)) return true;
-        if (key && processedKeys.has(key)) return true;
-        return false;
-      };
-
-      const findNextButton = (rootEl) => {
-        const candidates = findUnfollowButtons(rootEl, doc, win);
-        for (const btn of candidates) {
-          const key = getKey(btn);
-          if (!isAlreadyProcessed(btn, key)) {
-            return btn;
-          }
-        }
-        return null;
-      };
-
-      while (!stopRequested && token === runToken) {
-        if (!(await waitIfPaused(token))) return;
-
-        const currentUrl = win && win.location ? win.location.href : '';
-        if (!isFollowingPage(currentUrl)) {
-          finishWith('stopped', 'Stopped: navigated away from a Following page.', 'warn');
-          return;
-        }
-
-        if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
-          finishWith('done', `Reached limit of ${cfg.maxUnfollows} unfollows.`, 'success');
-          return;
-        }
-
-        const rootEl =
-          (doc && (doc.querySelector(SELECTORS.primaryColumn) || doc.querySelector(SELECTORS.main))) || doc;
-        const button = findNextButton(rootEl);
-
-        if (button) {
-          retryCount = 0;
-          spinnerWaits = 0;
-
-          const info = extractUserInfo(button);
-          const cell = findUserRow(button);
-          const key = info.userId || (info.handle ? `@${info.handle}` : '');
-          const label = info.handle ? `@${info.handle}` : info.userId || 'unknown user';
-
-          if (info.handle && whitelistSet.has(info.handle)) {
-            markProcessed(button, key);
-            state.stats.skippedWhitelist += 1;
-            addLog('info', `Skipped ${label} (whitelisted).`);
-            emit();
-            scrollByAmount(getRowAdvanceHeight(cell, button, 90));
-            continue;
-          }
-
-          if (cfg.skipFollowers && info.followsYou) {
-            markProcessed(button, key);
-            state.stats.skippedFollowers += 1;
-            addLog('info', `Skipped ${label} (follows you).`);
-            emit();
-            scrollByAmount(getRowAdvanceHeight(cell, button, 90));
-            continue;
-          }
-
-          if (cfg.dryRun) {
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `[Dry run] Simulated unfollow (${state.stats.unfollowed})...`;
-            addLog('info', `[Dry run] Would unfollow ${label}.`);
-            emit();
-            scrollByAmount(getRowAdvanceHeight(cell, button, 90));
-            const dryDelay = Math.min(computeActionDelayMs(cfg), 300);
-            if (!(await interruptibleSleep(dryDelay, token))) return;
-            continue;
-          }
-
-          try {
-            if (typeof button.scrollIntoView === 'function') {
-              button.scrollIntoView({ block: 'center', behavior: 'instant' });
-            }
-          } catch {
-            try {
-              button.scrollIntoView(true);
-            } catch {
-              // Ignore scrollIntoView errors.
-            }
-          }
-
-          const settleMs = Math.min(100, cfg.scrollWaitMs);
-          if (settleMs > 0) {
-            if (!(await interruptibleSleep(settleMs, token))) return;
-          }
-
-          if (typeof button.click === 'function') {
-            button.click();
-          }
-
-          const { confirmBtn, alreadyUnfollowed } = await waitForConfirmOrUnfollowed(
-            token,
-            button,
-            cell,
-            info.userId,
-            3000
-          );
-          if (stopRequested || token !== runToken) return;
-
-          if (confirmBtn) {
-            if (typeof confirmBtn.click === 'function') {
-              confirmBtn.click();
-            }
-            await waitForConfirmDismiss(token, button, 2000);
-            if (stopRequested || token !== runToken) return;
-
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
-            addLog('success', `Unfollowed ${label}.`);
-            emit();
-          } else if (alreadyUnfollowed) {
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
-            addLog('success', `Unfollowed ${label}.`);
-            emit();
-          } else {
-            markProcessed(button, key);
-            state.stats.failed += 1;
-            addLog('warn', `No confirmation sheet appeared for ${label}; skipped.`);
-            emit();
-          }
-
-          scrollByAmount(getRowAdvanceHeight(cell, button, 100));
-
+      const ctx = {
+        doc,
+        win,
+        token,
+        cfg,
+        state,
+        session,
+        emit,
+        addLog,
+        scrollByAmount,
+        getRowAdvanceHeight,
+        scrollTargetIntoView,
+        interruptibleSleep,
+        pollUntil,
+        computeActionDelayMs,
+        isStopped: () => stopRequested || token !== runToken,
+        checkRateLimit: async () => {
           if (detectRateLimit(doc)) {
             setPausedState(
               'rate_limited',
               'Rate limit toast detected. Paused safely — wait a few minutes before resuming.',
               'Rate limit detected on page; auto-paused.'
             );
-            if (!(await waitIfPaused(token))) return;
+            return waitIfPaused(token);
           }
+          return true;
+        },
+      };
 
-          if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
-            finishWith('done', `Reached limit of ${cfg.maxUnfollows} unfollows.`, 'success');
+      while (!stopRequested && token === runToken) {
+        if (!(await waitIfPaused(token))) return;
+
+        const currentUrl = win && win.location ? win.location.href : '';
+        if (!spec.isValidUrl(currentUrl)) {
+          finishWith('stopped', spec.navigatedAwayMsg, 'warn');
+          return;
+        }
+
+        if (spec.isLimitReached(state.stats, cfg)) {
+          finishWith('done', spec.limitReachedMsg(cfg), 'success');
+          return;
+        }
+
+        const rootEl =
+          (doc && (doc.querySelector(SELECTORS.primaryColumn) || doc.querySelector(SELECTORS.main))) || doc;
+        const outcome = await spec.processNext(rootEl, ctx);
+
+        if (outcome === 'aborted' || stopRequested || token !== runToken) {
+          return;
+        }
+
+        if (outcome === 'limit') {
+          finishWith('done', spec.limitReachedMsg(cfg), 'success');
+          return;
+        }
+
+        if (outcome === 'processed') {
+          retryCount = 0;
+          spinnerWaits = 0;
+          if (spec.isLimitReached(state.stats, cfg)) {
+            finishWith('done', spec.limitReachedMsg(cfg), 'success');
             return;
           }
+          continue;
+        }
 
-          const waitMs = computeActionDelayMs(cfg);
-          if (!(await interruptibleSleep(waitMs, token))) return;
-        } else {
-          const prevHeight = getScrollMetrics().maxScrollHeight;
-          const hasSpinner = Boolean(
-            rootEl && typeof rootEl.querySelector === 'function' && rootEl.querySelector(SELECTORS.progressBar)
-          );
+        const prevHeight = getScrollMetrics().maxScrollHeight;
+        const hasSpinner = Boolean(
+          rootEl && typeof rootEl.querySelector === 'function' && rootEl.querySelector(SELECTORS.progressBar)
+        );
 
-          if (hasSpinner && spinnerWaits < 15) {
-            spinnerWaits += 1;
-            state.message = 'Waiting for X to load more accounts...';
-            addLog('info', 'Waiting for X to load more accounts...');
-            emit();
-            scrollToBottom();
-            if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
-            continue;
-          }
-
-          retryCount += 1;
-          if (retryCount >= cfg.retryLimit) {
-            finishWith('done', 'Finished! Reload the page to check if any accounts remain.', 'success');
-            return;
-          }
-
-          state.message = 'Scrolling down to load more accounts...';
-          addLog('info', `Scrolling to load more accounts (check ${retryCount}/${cfg.retryLimit})...`);
+        if (hasSpinner && spinnerWaits < 15) {
+          spinnerWaits += 1;
+          state.message = `Waiting for X to load more ${spec.scrollItemLabel}...`;
+          addLog('info', `Waiting for X to load more ${spec.scrollItemLabel}...`);
           emit();
-
-          if (!(await performScrollRefresh(retryCount, token))) return;
+          scrollToBottom();
           if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
+          continue;
+        }
 
-          const newHeight = getScrollMetrics().maxScrollHeight;
-          if (newHeight > prevHeight) {
-            retryCount = 0;
-          }
+        retryCount += 1;
+        if (retryCount >= cfg.retryLimit) {
+          finishWith('done', spec.doneMessage, 'success');
+          return;
+        }
+
+        state.message = `Scrolling down to load more ${spec.scrollItemLabel}...`;
+        addLog('info', `Scrolling to load more ${spec.scrollItemLabel} (check ${retryCount}/${cfg.retryLimit})...`);
+        emit();
+
+        if (!(await performScrollRefresh(retryCount, token))) return;
+        if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
+
+        const newHeight = getScrollMetrics().maxScrollHeight;
+        if (newHeight > prevHeight) {
+          retryCount = 0;
         }
       }
     }
@@ -864,11 +1179,11 @@
         return { ok: false, error: 'Already active.', state: cloneState() };
       }
       const currentUrl = win && win.location ? win.location.href : '';
-      if (!isFollowingPage(currentUrl)) {
-        return { ok: false, error: 'Open your X/Twitter Following page first.', state: cloneState() };
+      if (!spec.isValidUrl(currentUrl)) {
+        return { ok: false, error: spec.invalidUrlError, state: cloneState() };
       }
 
-      const cfg = sanitizeConfig(rawConfig);
+      const cfg = spec.sanitizeConfig(rawConfig);
       runToken += 1;
       stopRequested = false;
       paused = false;
@@ -876,17 +1191,12 @@
 
       state = {
         status: 'running',
-        message: cfg.dryRun ? 'Dry run started...' : 'Unfollowing accounts...',
-        stats: {
-          unfollowed: 0,
-          skippedWhitelist: 0,
-          skippedFollowers: 0,
-          failed: 0,
-        },
+        message: cfg.dryRun ? spec.dryRunStartMessage : spec.startMessage,
+        stats: { ...spec.initialStats },
         config: cfg,
         logs: [],
       };
-      addLog('info', cfg.dryRun ? 'Started in Dry Run mode (no accounts will be unfollowed).' : 'Started unfollowing.');
+      addLog('info', cfg.dryRun ? spec.dryRunLog : spec.startLog);
       emit();
 
       const token = runToken;
@@ -909,7 +1219,7 @@
       }
       paused = false;
       state.status = 'running';
-      state.message = state.config.dryRun ? 'Resumed dry run...' : 'Resumed unfollowing...';
+      state.message = state.config.dryRun ? spec.dryRunResumeMessage : spec.resumeMessage;
       addLog('info', 'Resumed.');
       emit();
       wakePauseWaiters();
@@ -937,13 +1247,8 @@
       }
       state = {
         status: 'idle',
-        message: 'Ready on your Following page.',
-        stats: {
-          unfollowed: 0,
-          skippedWhitelist: 0,
-          skippedFollowers: 0,
-          failed: 0,
-        },
+        message: spec.readyMessage,
+        stats: { ...spec.initialStats },
         config: { ...state.config },
         logs: [],
       };
@@ -965,17 +1270,446 @@
     };
   }
 
+  /**
+   * Creates the sequential unfollow controller with injectable DOM/timer dependencies.
+   */
+  function createUnfollowController(deps = {}) {
+    return createLoopController(deps, {
+      readyMessage: 'Ready on your Following page.',
+      invalidUrlError: 'Open your X/Twitter Following page first.',
+      navigatedAwayMsg: 'Stopped: navigated away from a Following page.',
+      startMessage: 'Unfollowing accounts...',
+      dryRunStartMessage: 'Dry run started...',
+      startLog: 'Started unfollowing.',
+      dryRunLog: 'Started in Dry Run mode (no accounts will be unfollowed).',
+      resumeMessage: 'Resumed unfollowing...',
+      dryRunResumeMessage: 'Resumed dry run...',
+      doneMessage: 'Finished! Reload the page to check if any accounts remain.',
+      scrollItemLabel: 'accounts',
+      initialStats: {
+        unfollowed: 0,
+        skippedWhitelist: 0,
+        skippedFollowers: 0,
+        failed: 0,
+      },
+      defaultConfig: DEFAULT_CONFIG,
+      sanitizeConfig,
+      isValidUrl: isFollowingPage,
+      isLimitReached: (stats, cfg) => cfg.maxUnfollows > 0 && stats.unfollowed >= cfg.maxUnfollows,
+      limitReachedMsg: (cfg) => `Reached limit of ${cfg.maxUnfollows} unfollows.`,
+      createSession: (cfg) => ({
+        whitelistSet: parseWhitelist(cfg.whitelist),
+        processedKeys: new Set(),
+        processedElements: new WeakSet(),
+      }),
+      processNext: async (rootEl, ctx) => {
+        const { doc, win, token, cfg, state, session } = ctx;
+        const getKey = (btn) => {
+          const uid = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-testid') || '' : '';
+          if (uid) return uid;
+          const info = extractUserInfo(btn);
+          return info.handle ? `@${info.handle}` : '';
+        };
+        const isProcessed = (btn, key) =>
+          session.processedElements.has(btn) || Boolean(key && session.processedKeys.has(key));
+        const markProcessed = (btn, key) => {
+          session.processedElements.add(btn);
+          if (key) session.processedKeys.add(key);
+        };
+
+        const candidates = findUnfollowButtons(rootEl, doc, win);
+        let button = null;
+        for (const candidate of candidates) {
+          if (!isProcessed(candidate, getKey(candidate))) {
+            button = candidate;
+            break;
+          }
+        }
+        if (!button) return 'none';
+
+        const info = extractUserInfo(button);
+        const cell = findUserRow(button);
+        const key = info.userId || (info.handle ? `@${info.handle}` : '');
+        const label = info.handle ? `@${info.handle}` : info.userId || 'unknown user';
+
+        if (info.handle && session.whitelistSet.has(info.handle)) {
+          markProcessed(button, key);
+          state.stats.skippedWhitelist += 1;
+          ctx.addLog('info', `Skipped ${label} (whitelisted).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 90));
+          return 'processed';
+        }
+
+        if (cfg.skipFollowers && info.followsYou) {
+          markProcessed(button, key);
+          state.stats.skippedFollowers += 1;
+          ctx.addLog('info', `Skipped ${label} (follows you).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 90));
+          return 'processed';
+        }
+
+        if (cfg.dryRun) {
+          markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `[Dry run] Simulated unfollow (${state.stats.unfollowed})...`;
+          ctx.addLog('info', `[Dry run] Would unfollow ${label}.`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 90));
+          const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+          if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+          return 'processed';
+        }
+
+        ctx.scrollTargetIntoView(button);
+        const settleMs = Math.min(100, cfg.scrollWaitMs);
+        if (settleMs > 0) {
+          if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+        }
+
+        if (typeof button.click === 'function') {
+          button.click();
+        }
+
+        const confirmProbe = await ctx.pollUntil(token, 3000, 100, () => {
+          const confirmBtn = findConfirmButton(doc, button, win);
+          if (confirmBtn) return { confirmBtn, alreadyUnfollowed: false };
+          if (isButtonUnfollowed(button, cell, info.userId, doc)) {
+            return { confirmBtn: null, alreadyUnfollowed: true };
+          }
+          return null;
+        });
+        if (confirmProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        const outcome = confirmProbe.result || { confirmBtn: null, alreadyUnfollowed: false };
+        if (outcome.confirmBtn) {
+          if (typeof outcome.confirmBtn.click === 'function') {
+            outcome.confirmBtn.click();
+          }
+          await ctx.pollUntil(token, 2000, 100, () => (!findConfirmButton(doc, button, win) ? true : null));
+          if (ctx.isStopped()) return 'aborted';
+
+          markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
+          ctx.addLog('success', `Unfollowed ${label}.`);
+          ctx.emit();
+        } else if (outcome.alreadyUnfollowed) {
+          markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
+          ctx.addLog('success', `Unfollowed ${label}.`);
+          ctx.emit();
+        } else {
+          markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog('warn', `No confirmation sheet appeared for ${label}; skipped.`);
+          ctx.emit();
+        }
+
+        ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 100));
+
+        if (!(await ctx.checkRateLimit())) return 'aborted';
+        if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
+          return 'limit';
+        }
+
+        const waitMs = ctx.computeActionDelayMs(cfg);
+        if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+        return 'processed';
+      },
+    });
+  }
+
+  /**
+   * Creates the sequential delete-posts controller with injectable DOM/timer dependencies.
+   */
+  function createDeletePostsController(deps = {}) {
+    function isDropdownOpen(doc, win) {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+      const menus = doc.querySelectorAll(SELECTORS.dropdown);
+      for (const m of menus) {
+        if (isElementVisible(m, win)) return true;
+      }
+      return false;
+    }
+
+    return createLoopController(deps, {
+      readyMessage: 'Ready on your X profile page.',
+      invalidUrlError: 'Open your X/Twitter profile page (x.com/USERNAME) first.',
+      navigatedAwayMsg: 'Stopped: navigated away from a profile posts page.',
+      startMessage: 'Deleting posts...',
+      dryRunStartMessage: 'Dry run started (no posts will be deleted)...',
+      startLog: 'Started deleting posts.',
+      dryRunLog: 'Started in Dry Run mode (no posts will be deleted).',
+      resumeMessage: 'Resumed deleting posts...',
+      dryRunResumeMessage: 'Resumed dry run...',
+      doneMessage: 'Finished! Reload the page to check if any posts remain.',
+      scrollItemLabel: 'posts',
+      initialStats: {
+        deleted: 0,
+        undoneReposts: 0,
+        skipped: 0,
+        failed: 0,
+      },
+      defaultConfig: DEFAULT_DELETE_CONFIG,
+      sanitizeConfig: sanitizeDeleteConfig,
+      isValidUrl: isProfilePostsPage,
+      isLimitReached: (stats, cfg) =>
+        cfg.maxDeletes > 0 && stats.deleted + stats.undoneReposts >= cfg.maxDeletes,
+      limitReachedMsg: (cfg) => `Reached limit of ${cfg.maxDeletes} posts.`,
+      createSession: (cfg) => ({
+        keywords: parseExcludeKeywords(cfg.excludeKeywords),
+        processedKeys: new Set(),
+        processedElements: new WeakSet(),
+      }),
+      processNext: async (rootEl, ctx) => {
+        const { doc, win, token, cfg, state, session } = ctx;
+        const isProcessed = (postEl, key) =>
+          session.processedElements.has(postEl) || Boolean(key && session.processedKeys.has(key));
+        const markProcessed = (postEl, key) => {
+          session.processedElements.add(postEl);
+          if (key) session.processedKeys.add(key);
+        };
+
+        const posts = findPostElements(rootEl, doc, win);
+        let postEl = null;
+        for (const candidate of posts) {
+          const key = getPostKey(candidate);
+          if (!isProcessed(candidate, key)) {
+            postEl = candidate;
+            break;
+          }
+        }
+        if (!postEl) return 'none';
+
+        const key = getPostKey(postEl);
+        const label = key ? key.replace('status:', '#') : 'post';
+        const postText = ((postEl && postEl.textContent) || '').toLowerCase();
+
+        if (session.keywords.length > 0 && session.keywords.some((kw) => postText.includes(kw))) {
+          markProcessed(postEl, key);
+          state.stats.skipped += 1;
+          ctx.addLog('info', `Skipped ${label} (matched keyword).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, null, 120));
+          return 'processed';
+        }
+
+        const unretweetBtn = findUnretweetButton(postEl, win);
+        if (unretweetBtn) {
+          if (!cfg.undoReposts) {
+            markProcessed(postEl, key);
+            state.stats.skipped += 1;
+            ctx.addLog('info', `Skipped repost ${label}.`);
+            ctx.emit();
+            ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, unretweetBtn, 120));
+            return 'processed';
+          }
+
+          if (cfg.dryRun) {
+            markProcessed(postEl, key);
+            state.stats.undoneReposts += 1;
+            state.message = `[Dry run] Simulated undo repost (${state.stats.undoneReposts})...`;
+            ctx.addLog('info', `[Dry run] Would undo repost ${label}.`);
+            ctx.emit();
+            ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, unretweetBtn, 120));
+            const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+            if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+            return 'processed';
+          }
+
+          ctx.scrollTargetIntoView(unretweetBtn);
+          const settleMs = Math.min(100, cfg.scrollWaitMs);
+          if (settleMs > 0) {
+            if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+          }
+
+          if (typeof unretweetBtn.click === 'function') {
+            unretweetBtn.click();
+          }
+
+          const repostProbe = await ctx.pollUntil(token, 2500, 100, () => {
+            const confirmBtn = findUndoRepostConfirm(doc, win);
+            if (confirmBtn) return { confirmBtn, directUndone: false };
+            if (postEl.isConnected === false || !findUnretweetButton(postEl, win)) {
+              return { confirmBtn: null, directUndone: true };
+            }
+            return null;
+          });
+          if (repostProbe.aborted || ctx.isStopped()) return 'aborted';
+
+          const repostResult = repostProbe.result;
+          if (repostResult && repostResult.confirmBtn) {
+            if (typeof repostResult.confirmBtn.click === 'function') {
+              repostResult.confirmBtn.click();
+            }
+            await ctx.pollUntil(token, 2000, 100, () =>
+              postEl.isConnected === false || !findUndoRepostConfirm(doc, win) ? true : null
+            );
+            if (ctx.isStopped()) return 'aborted';
+
+            markProcessed(postEl, key);
+            state.stats.undoneReposts += 1;
+            state.message = `Undid repost ${label} (${state.stats.undoneReposts} reposts undone).`;
+            ctx.addLog('success', `Undid repost ${label}.`);
+            ctx.emit();
+          } else if (repostResult && repostResult.directUndone) {
+            markProcessed(postEl, key);
+            state.stats.undoneReposts += 1;
+            state.message = `Undid repost ${label} (${state.stats.undoneReposts} reposts undone).`;
+            ctx.addLog('success', `Undid repost ${label}.`);
+            ctx.emit();
+          } else {
+            dismissOpenMenu(doc, win);
+            markProcessed(postEl, key);
+            state.stats.failed += 1;
+            ctx.addLog('warn', `Could not confirm undo repost for ${label}; skipped.`);
+            ctx.emit();
+          }
+
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, unretweetBtn, 120));
+          if (!(await ctx.checkRateLimit())) return 'aborted';
+          if (cfg.maxDeletes > 0 && state.stats.deleted + state.stats.undoneReposts >= cfg.maxDeletes) {
+            return 'limit';
+          }
+          const waitMs = ctx.computeActionDelayMs(cfg);
+          if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+          return 'processed';
+        }
+
+        // Own post flow
+        if (cfg.dryRun) {
+          markProcessed(postEl, key);
+          state.stats.deleted += 1;
+          state.message = `[Dry run] Simulated delete (${state.stats.deleted})...`;
+          ctx.addLog('info', `[Dry run] Would delete ${label}.`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, null, 120));
+          const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+          if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+          return 'processed';
+        }
+
+        const menuBtn = findPostMenuButton(postEl, win);
+        if (!menuBtn) {
+          markProcessed(postEl, key);
+          state.stats.skipped += 1;
+          ctx.addLog('info', `Skipped ${label} (no menu button found).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, null, 120));
+          return 'processed';
+        }
+
+        ctx.scrollTargetIntoView(menuBtn);
+        const settleMs = Math.min(100, cfg.scrollWaitMs);
+        if (settleMs > 0) {
+          if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+        }
+
+        if (typeof menuBtn.click === 'function') {
+          menuBtn.click();
+        }
+
+        const menuProbe = await ctx.pollUntil(token, 1500, 100, (elapsed) => {
+          const deleteItem = findDeleteMenuItem(doc, win);
+          if (deleteItem) return { deleteItem, noDeleteOption: false };
+          if (elapsed >= 300 && isDropdownOpen(doc, win)) {
+            return { deleteItem: null, noDeleteOption: true };
+          }
+          return null;
+        });
+        if (menuProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        const menuResult = menuProbe.result;
+        if (!menuResult || !menuResult.deleteItem) {
+          dismissOpenMenu(doc, win);
+          markProcessed(postEl, key);
+          state.stats.skipped += 1;
+          ctx.addLog('info', `Skipped ${label} (no Delete option in menu).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, menuBtn, 120));
+          return 'processed';
+        }
+
+        const deleteItem = menuResult.deleteItem;
+        if (typeof deleteItem.click === 'function') {
+          deleteItem.click();
+        }
+
+        const confirmProbe = await ctx.pollUntil(token, 3000, 100, () => {
+          const confirmBtn = findDeleteConfirmButton(doc, deleteItem, win);
+          if (confirmBtn) return { confirmBtn, directDeleted: false };
+          if (postEl.isConnected === false) return { confirmBtn: null, directDeleted: true };
+          return null;
+        });
+        if (confirmProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        const confirmResult = confirmProbe.result;
+        if (confirmResult && confirmResult.confirmBtn) {
+          if (typeof confirmResult.confirmBtn.click === 'function') {
+            confirmResult.confirmBtn.click();
+          }
+          await ctx.pollUntil(token, 2000, 100, () =>
+            postEl.isConnected === false || !findDeleteConfirmButton(doc, deleteItem, win) ? true : null
+          );
+          if (ctx.isStopped()) return 'aborted';
+
+          markProcessed(postEl, key);
+          state.stats.deleted += 1;
+          state.message = `Deleted post (${state.stats.deleted} total).`;
+          ctx.addLog('success', `Deleted ${label}.`);
+          ctx.emit();
+        } else if (confirmResult && confirmResult.directDeleted) {
+          markProcessed(postEl, key);
+          state.stats.deleted += 1;
+          state.message = `Deleted post (${state.stats.deleted} total).`;
+          ctx.addLog('success', `Deleted ${label}.`);
+          ctx.emit();
+        } else {
+          markProcessed(postEl, key);
+          state.stats.failed += 1;
+          ctx.addLog('warn', `No delete confirmation appeared for ${label}; skipped.`);
+          ctx.emit();
+        }
+
+        ctx.scrollByAmount(ctx.getRowAdvanceHeight(postEl, menuBtn, 120));
+        if (!(await ctx.checkRateLimit())) return 'aborted';
+        if (cfg.maxDeletes > 0 && state.stats.deleted + state.stats.undoneReposts >= cfg.maxDeletes) {
+          return 'limit';
+        }
+
+        const waitMs = ctx.computeActionDelayMs(cfg);
+        if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+        return 'processed';
+      },
+    });
+  }
+
   return {
     SELECTORS,
     DEFAULT_CONFIG,
+    DEFAULT_DELETE_CONFIG,
     isFollowingPage,
+    isProfilePostsPage,
+    getProfileHandleFromUrl,
     parseWhitelist,
+    parseExcludeKeywords,
     findUserRow,
     findUnfollowButtons,
     extractUserInfo,
     detectRateLimit,
     findConfirmButton,
     isButtonUnfollowed,
+    findPostElements,
+    getPostKey,
+    findUnretweetButton,
+    findUndoRepostConfirm,
+    findPostMenuButton,
+    findDeleteMenuItem,
+    findDeleteConfirmButton,
     createUnfollowController,
+    createDeletePostsController,
   };
 });

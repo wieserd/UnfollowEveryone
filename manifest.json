@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X / Twitter Unfollow Everyone",
   "version": "1.0.0",
-  "description": "Safely unfollow accounts sequentially on your X (Twitter) Following page with pause/resume, whitelist, dry run, and rate-limit protection.",
+  "description": "Safely unfollow everyone on X (Twitter) or delete all posts & reposts from your profile sequentially with pause/resume, filters, and rate-limit protection.",
   "permissions": [
     "activeTab",
     "storage",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>X / Twitter Unfollow Everyone</title>
+  <title>UnfollowEveryone — X / Twitter Manager</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
@@ -12,16 +12,25 @@
       <div class="brand">
         <img src="icons/icon48.png" alt="Extension icon" class="logo" />
         <div>
-          <h1>Unfollow Everyone</h1>
-          <p class="subtitle">Sequential X / Twitter Manager</p>
+          <h1>UnfollowEveryone</h1>
+          <p class="subtitle">X / Twitter Cleanup Manager</p>
         </div>
       </div>
       <span id="statusBadge" class="badge idle">Idle</span>
     </header>
 
+    <nav class="tabs" role="tablist" aria-label="Mode">
+      <button id="tabUnfollow" type="button" class="tab-btn active" role="tab" aria-selected="true">
+        Unfollow
+      </button>
+      <button id="tabDelete" type="button" class="tab-btn" role="tab" aria-selected="false">
+        Delete Posts
+      </button>
+    </nav>
+
     <section id="contextBanner" class="banner hidden">
       <p id="contextMessage">Open your X / Twitter Following page to begin.</p>
-      <button id="openFollowingBtn" type="button" class="btn secondary small">Open My Following Page</button>
+      <button id="openTargetBtn" type="button" class="btn secondary small">Open Page</button>
     </section>
 
     <section id="statusMessageBox" class="status-note">
@@ -30,12 +39,12 @@
 
     <section class="stats-grid">
       <div class="stat-card">
-        <span class="stat-value" id="statUnfollowed">0</span>
-        <span class="stat-label">Unfollowed</span>
+        <span class="stat-value" id="statPrimary">0</span>
+        <span class="stat-label" id="statPrimaryLabel">Unfollowed</span>
       </div>
       <div class="stat-card">
-        <span class="stat-value" id="statSkipped">0</span>
-        <span class="stat-label">Skipped</span>
+        <span class="stat-value" id="statSecondary">0</span>
+        <span class="stat-label" id="statSecondaryLabel">Skipped</span>
       </div>
       <div class="stat-card">
         <span class="stat-value" id="statFailed">0</span>
@@ -49,7 +58,7 @@
       </div>
 
       <div id="confirmBar" class="confirm-bar hidden">
-        <span>Unfollow accounts on this page?</span>
+        <span id="confirmText">Unfollow accounts on this page?</span>
         <div class="confirm-actions">
           <button id="confirmStartBtn" type="button" class="btn danger small">Yes, Start</button>
           <button id="cancelStartBtn" type="button" class="btn secondary small">Cancel</button>
@@ -62,8 +71,8 @@
       </div>
     </section>
 
-    <section class="card settings-card">
-      <h2>Settings</h2>
+    <section id="unfollowSettingsCard" class="card settings-card">
+      <h2>Unfollow Settings</h2>
 
       <div class="field-row">
         <label class="field">
@@ -89,6 +98,36 @@
       <label class="field">
         <span>Whitelist handles to keep</span>
         <textarea id="whitelistInput" rows="2" placeholder="@friend1, @friend2"></textarea>
+      </label>
+    </section>
+
+    <section id="deleteSettingsCard" class="card settings-card hidden">
+      <h2>Delete Posts Settings</h2>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Delay (seconds)</span>
+          <input id="delDelayInput" type="number" min="0.5" max="15" step="0.5" value="1.5" />
+        </label>
+        <label class="field">
+          <span>Max posts (0 = all)</span>
+          <input id="delMaxDeletesInput" type="number" min="0" step="1" value="0" placeholder="0" />
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="delUndoRepostsInput" type="checkbox" checked />
+        <span>Also undo reposts (retweets)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input id="delDryRunInput" type="checkbox" />
+        <span>Dry Run (simulate without deleting)</span>
+      </label>
+
+      <label class="field">
+        <span>Keep posts containing keywords</span>
+        <textarea id="delKeywordsInput" rows="2" placeholder="pinned, announcement"></textarea>
       </label>
     </section>
 

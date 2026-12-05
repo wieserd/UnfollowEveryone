@@ -6,10 +6,13 @@ const engine = require('../engine.js');
 const {
   SELECTORS,
   isFollowingPage,
+  isProfilePostsPage,
+  getProfileHandleFromUrl,
   parseWhitelist,
   extractUserInfo,
   detectRateLimit,
   createUnfollowController,
+  createDeletePostsController,
 } = engine;
 
 // --- Minimal DOM mock helpers ---
@@ -912,4 +915,401 @@ test('supports aria-label="Following @handle" button switching directly to "Foll
   const st = controller.getState();
   assert.equal(st.stats.unfollowed, 1);
   assert.equal(st.stats.failed, 0);
+});
+
+// --- Delete Posts Tests ---
+
+test('isProfilePostsPage validates profile URLs and rejects non-profile URLs', () => {
+  assert.equal(isProfilePostsPage('https://x.com/wieserd'), true);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/'), true);
+  assert.equal(isProfilePostsPage('https://twitter.com/wieserd/with_replies'), true);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/media'), true);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/highlights'), true);
+  assert.equal(getProfileHandleFromUrl('https://x.com/wieserd/with_replies'), 'wieserd');
+
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/following'), false);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/followers'), false);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/likes'), false);
+  assert.equal(isProfilePostsPage('https://x.com/wieserd/status/12345'), false);
+  assert.equal(isProfilePostsPage('https://x.com/home'), false);
+  assert.equal(isProfilePostsPage('https://x.com/explore'), false);
+  assert.equal(isProfilePostsPage('https://x.com/'), false);
+  assert.equal(isProfilePostsPage('https://example.com/wieserd'), false);
+});
+
+test('delete posts supports x-button-slot menu -> id="base-ui-_r_1ec_" Delete -> confirmation modal', async () => {
+  let activeMenu = null;
+  let activeConfirmBtn = null;
+  const deletedOrder = [];
+
+  function makeBaseUiPost(statusId, text) {
+    let replyBtnClicked = false;
+    const replySlotBtn = {
+      isConnected: true,
+      getAttribute(attr) {
+        if (attr === 'data-testid') return 'reply';
+        if (attr === 'aria-label') return '0 Replies. Reply';
+        return null;
+      },
+      click() {
+        replyBtnClicked = true;
+      },
+    };
+
+    const menuTriggerBtn = {
+      isConnected: true,
+      getAttribute(attr) {
+        if (attr === 'aria-haspopup') return 'menu';
+        return null;
+      },
+      closest(sel) {
+        if (sel === 'button, [role="button"]') return menuTriggerBtn;
+        return null;
+      },
+      scrollIntoView() {},
+      click() {
+        assert.equal(activeMenu, null, 'Concurrent menu open');
+        assert.equal(replyBtnClicked, false, 'Must not click reply x-button-slot');
+
+        const baseUiDeleteItem = {
+          isConnected: true,
+          textContent: 'Delete',
+          getAttribute(attr) {
+            return attr === 'id' ? 'base-ui-_r_1ec_' : null;
+          },
+          closest(sel) {
+            if (sel && sel.includes('[id^="base-ui-"]')) return baseUiDeleteItem;
+            return null;
+          },
+          click() {
+            activeMenu = null;
+            activeConfirmBtn = {
+              isConnected: true,
+              textContent: 'Delete',
+              getAttribute: () => null,
+              closest: () => null,
+              click() {
+                activeConfirmBtn = null;
+                deletedOrder.push(statusId);
+                post.isConnected = false;
+                posts = posts.filter((p) => p !== post);
+              },
+            };
+          },
+        };
+
+        // Inner span with class="relative min-w-0 flex-1"
+        const innerLabel = {
+          isConnected: true,
+          textContent: 'Delete',
+          closest(sel) {
+            if (sel && sel.includes('[id^="base-ui-"]')) return baseUiDeleteItem;
+            return null;
+          },
+        };
+
+        activeMenu = { baseUiDeleteItem, innerLabel };
+      },
+    };
+
+    const post = {
+      isConnected: true,
+      textContent: text,
+      querySelector(sel) {
+        if (sel === SELECTORS.caretButton || sel === SELECTORS.unretweetButton || sel === SELECTORS.socialContext) {
+          return null;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'a[href*="/status/"]') {
+          return [{ getAttribute: () => `/wieserd/status/${statusId}` }];
+        }
+        if (sel === SELECTORS.xButtonSlot) {
+          // Include a reply x-button-slot first to verify it is skipped in favor of menu slot
+          return [replySlotBtn, menuTriggerBtn];
+        }
+        return [];
+      },
+    };
+    return post;
+  }
+
+  let posts = [makeBaseUiPost('101', 'First post'), makeBaseUiPost('102', 'Second post')];
+
+  const doc = {
+    body: { scrollHeight: 1500 },
+    querySelector(selector) {
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.tweetArticle) return posts.slice();
+      if (selector === SELECTORS.baseUi) return activeMenu ? [activeMenu.baseUiDeleteItem] : [];
+      if (selector === '.relative.min-w-0.flex-1') return activeMenu ? [activeMenu.innerLabel] : [];
+      if (selector && selector.includes(SELECTORS.layers)) {
+        return activeConfirmBtn ? [activeConfirmBtn] : [];
+      }
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/wieserd' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const controller = createDeletePostsController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.deepEqual(deletedOrder, ['101', '102']);
+  assert.equal(st.stats.deleted, 2);
+  assert.equal(st.stats.failed, 0);
+});
+
+test('delete posts undoes reposts when undoReposts=true and skips reposts & non-deletable posts cleanly', async () => {
+  let activeRepostConfirm = null;
+  let activeDropdown = null;
+  let repostUndone = false;
+
+  const repostEl = {
+    isConnected: true,
+    textContent: 'You reposted someone else post',
+    querySelector(sel) {
+      if (sel === SELECTORS.unretweetButton && !repostUndone) {
+        return {
+          isConnected: true,
+          scrollIntoView() {},
+          click() {
+            activeRepostConfirm = {
+              isConnected: true,
+              textContent: 'Undo repost',
+              click() {
+                repostUndone = true;
+                activeRepostConfirm = null;
+                repostEl.isConnected = false;
+                posts = posts.filter((p) => p !== repostEl);
+              },
+            };
+          },
+        };
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === 'a[href*="/status/"]') return [{ getAttribute: () => '/other/status/201' }];
+      return [];
+    },
+  };
+
+  const otherPersonPost = {
+    isConnected: true,
+    textContent: 'Post without delete option in menu',
+    querySelector(sel) {
+      if (sel === SELECTORS.caretButton) {
+        return {
+          isConnected: true,
+          scrollIntoView() {},
+          click() {
+            // Dropdown opens with Mute/Block, no Delete item
+            activeDropdown = { isConnected: true, textContent: 'Mute' };
+          },
+        };
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === 'a[href*="/status/"]') return [{ getAttribute: () => '/other/status/202' }];
+      return [];
+    },
+  };
+
+  let posts = [repostEl, otherPersonPost];
+
+  const doc = {
+    body: { scrollHeight: 1500 },
+    dispatchEvent() {
+      activeDropdown = null;
+    },
+    querySelector(selector) {
+      if (selector === SELECTORS.primaryColumn) return doc;
+      if (selector === SELECTORS.unretweetConfirm) return activeRepostConfirm;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.tweetArticle) return posts.slice();
+      if (selector === SELECTORS.dropdown) return activeDropdown ? [activeDropdown] : [];
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/wieserd' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  // Run 1: undoReposts = true -> undoes repost (201) and skips non-deletable (202)
+  const ctrl1 = createDeletePostsController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrl1.start({ delaySeconds: 0, retryLimit: 1, undoReposts: true, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrl1.getState().status === 'done');
+
+  assert.equal(ctrl1.getState().stats.undoneReposts, 1);
+  assert.equal(ctrl1.getState().stats.skipped, 1);
+  assert.equal(ctrl1.getState().stats.failed, 0);
+
+  // Run 2: undoReposts = false -> skips repost instead of undoing
+  repostUndone = false;
+  repostEl.isConnected = true;
+  posts = [repostEl];
+  const ctrl2 = createDeletePostsController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrl2.start({ delaySeconds: 0, retryLimit: 1, undoReposts: false, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrl2.getState().status === 'done');
+
+  assert.equal(ctrl2.getState().stats.undoneReposts, 0);
+  assert.equal(ctrl2.getState().stats.skipped, 1);
+});
+
+test('delete posts supports dryRun, excludeKeywords, maxDeletes, pause/resume/stop, and scrolling with spinner', async () => {
+  // Part A: dryRun + excludeKeywords + maxDeletes
+  const makeDryPost = (id, text) => ({
+    isConnected: true,
+    textContent: text,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === 'a[href*="/status/"]' ? [{ getAttribute: () => `/wieserd/status/${id}` }] : []),
+  });
+
+  let posts = [
+    makeDryPost('301', 'This is a pinned announcement'),
+    makeDryPost('302', 'Regular old tweet 1'),
+    makeDryPost('303', 'Regular old tweet 2'),
+  ];
+
+  const docA = {
+    body: { scrollHeight: 1500 },
+    querySelector: (s) => (s === SELECTORS.primaryColumn ? docA : null),
+    querySelectorAll: (s) => (s === SELECTORS.tweetArticle ? posts.slice() : []),
+  };
+  const winA = {
+    location: { href: 'https://x.com/wieserd' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const ctrlA = createDeletePostsController({
+    doc: docA,
+    win: winA,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrlA.start({
+    dryRun: true,
+    excludeKeywords: 'pinned, keep',
+    maxDeletes: 1,
+    retryLimit: 1,
+    delaySeconds: 0,
+    enableJitter: false,
+    scrollWaitMs: 0,
+  });
+  await waitUntil(() => ctrlA.getState().status === 'done');
+  assert.equal(ctrlA.getState().stats.skipped, 1);
+  assert.equal(ctrlA.getState().stats.deleted, 1);
+
+  // Part B: multi-batch scroll + spinner wait + pause/resume/stop
+  let spinnerChecks = 0;
+  let batch2Loaded = false;
+  let releaseSleep = null;
+  let batchPosts = [makeDryPost('401', 'Batch 1 post'), makeDryPost('402', 'Batch 1 second')];
+
+  const docB = {
+    body: { scrollHeight: 1500 },
+    querySelector(s) {
+      if (s === SELECTORS.primaryColumn) return docB;
+      if (s === SELECTORS.progressBar && !batch2Loaded && batchPosts.length === 0) {
+        spinnerChecks += 1;
+        return { role: 'progressbar' };
+      }
+      return null;
+    },
+    querySelectorAll: (s) => (s === SELECTORS.tweetArticle ? batchPosts.slice() : []),
+  };
+  const winB = {
+    location: { href: 'https://x.com/wieserd' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {
+      // Remove processed dry-run posts from viewport as we scroll
+      if (ctrlB.getState().stats.deleted >= 2 && !batch2Loaded && spinnerChecks === 0) {
+        batchPosts = [];
+      }
+    },
+    scrollTo() {
+      if (!batch2Loaded && spinnerChecks === 2) {
+        batch2Loaded = true;
+        batchPosts = [makeDryPost('403', 'Batch 2 post')];
+      }
+    },
+  };
+
+  let blockNextSleep = true;
+  const ctrlB = createDeletePostsController({
+    doc: docB,
+    win: winB,
+    sleepFn: () => {
+      if (blockNextSleep) {
+        blockNextSleep = false;
+        return new Promise((resolve) => {
+          releaseSleep = resolve;
+        });
+      }
+      return Promise.resolve();
+    },
+    randomFn: () => 0,
+  });
+
+  ctrlB.start({ dryRun: true, delaySeconds: 0.1, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrlB.getState().stats.deleted === 1 && typeof releaseSleep === 'function');
+
+  ctrlB.pause();
+  assert.equal(ctrlB.getState().status, 'paused');
+  const prevRelease = releaseSleep;
+  releaseSleep = null;
+  prevRelease();
+  await flushMicrotasks();
+  assert.equal(ctrlB.getState().stats.deleted, 1);
+
+  ctrlB.resume();
+  await waitUntil(() => ctrlB.getState().stats.deleted === 3);
+
+  // Stop while active or let finish
+  if (ctrlB.getState().status !== 'done') {
+    ctrlB.stop();
+    assert.equal(ctrlB.getState().status, 'stopped');
+  }
+  assert.equal(spinnerChecks, 2);
 });

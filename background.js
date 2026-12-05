@@ -1,14 +1,55 @@
 'use strict';
 
-function updateBadgeForTab(tabId, state) {
-  if (typeof tabId !== 'number' || !state) return;
+function extractModeSummary(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.unfollow || payload.delete) {
+    const mode = payload.activeMode === 'delete' ? 'delete' : 'unfollow';
+    const modeState = payload[mode];
+    if (!modeState) return null;
+    const stats = modeState.stats || {};
+    if (mode === 'delete') {
+      const deleted = typeof stats.deleted === 'number' ? stats.deleted : 0;
+      const reposts = typeof stats.undoneReposts === 'number' ? stats.undoneReposts : 0;
+      const skipped = typeof stats.skipped === 'number' ? stats.skipped : 0;
+      const failed = typeof stats.failed === 'number' ? stats.failed : 0;
+      const total = deleted + reposts;
+      return {
+        mode,
+        status: modeState.status,
+        count: total,
+        title: `UnfollowEveryone (Delete Posts · ${modeState.status}) — Deleted: ${deleted} · Reposts: ${reposts} · Skipped: ${skipped} · Failed: ${failed}`,
+      };
+    }
+    const unfollowed = typeof stats.unfollowed === 'number' ? stats.unfollowed : 0;
+    const skipped = (stats.skippedWhitelist || 0) + (stats.skippedFollowers || 0);
+    const failed = typeof stats.failed === 'number' ? stats.failed : 0;
+    return {
+      mode,
+      status: modeState.status,
+      count: unfollowed,
+      title: `UnfollowEveryone (Unfollow · ${modeState.status}) — Unfollowed: ${unfollowed} · Skipped: ${skipped} · Failed: ${failed}`,
+    };
+  }
 
-  const status = state.status;
-  const stats = state.stats || {};
+  // Backward-compatible flat payload fallback
+  const stats = payload.stats || {};
   const count = typeof stats.unfollowed === 'number' ? stats.unfollowed : 0;
   const skipped = (stats.skippedWhitelist || 0) + (stats.skippedFollowers || 0);
   const failed = typeof stats.failed === 'number' ? stats.failed : 0;
+  return {
+    mode: 'unfollow',
+    status: payload.status,
+    count,
+    title: `UnfollowEveryone (${payload.status}) — Unfollowed: ${count} · Skipped: ${skipped} · Failed: ${failed}`,
+  };
+}
 
+function updateBadgeForTab(tabId, payload) {
+  if (typeof tabId !== 'number' || !payload) return;
+  const summary = extractModeSummary(payload);
+  if (!summary) return;
+
+  const { status, count, title } = summary;
   let text = '';
   let color = '#1d9bf0';
 
@@ -36,11 +77,8 @@ function updateBadgeForTab(tabId, state) {
     chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
   }
 
-  const title =
-    status === 'idle'
-      ? 'X / Twitter Unfollow Everyone'
-      : `X / Twitter Unfollow Everyone (${status}) — Unfollowed: ${count} · Skipped: ${skipped} · Failed: ${failed}`;
-  chrome.action.setTitle({ tabId, title }).catch(() => {});
+  const finalTitle = status === 'idle' ? 'UnfollowEveryone — X / Twitter Manager' : title;
+  chrome.action.setTitle({ tabId, title: finalTitle }).catch(() => {});
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
