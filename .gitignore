@@ -1,0 +1,23 @@
+# OS generated
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Node & logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Chrome extension packaging / keys
+*.crx
+*.pem
+*.zip

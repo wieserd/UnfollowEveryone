@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>X / Twitter Unfollow Everyone</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Extension icon" class="logo" />
+        <div>
+          <h1>Unfollow Everyone</h1>
+          <p class="subtitle">Sequential X / Twitter Manager</p>
+        </div>
+      </div>
+      <span id="statusBadge" class="badge idle">Idle</span>
+    </header>
+
+    <section id="contextBanner" class="banner hidden">
+      <p id="contextMessage">Open your X / Twitter Following page to begin.</p>
+      <button id="openFollowingBtn" type="button" class="btn secondary small">Open My Following Page</button>
+    </section>
+
+    <section id="statusMessageBox" class="status-note">
+      Ready on your Following page.
+    </section>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-value" id="statUnfollowed">0</span>
+        <span class="stat-label">Unfollowed</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-value" id="statSkipped">0</span>
+        <span class="stat-label">Skipped</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-value" id="statFailed">0</span>
+        <span class="stat-label">Failed</span>
+      </div>
+    </section>
+
+    <section class="controls">
+      <div id="idleControls" class="control-row">
+        <button id="startBtn" type="button" class="btn primary full">Start Unfollowing</button>
+      </div>
+
+      <div id="confirmBar" class="confirm-bar hidden">
+        <span>Unfollow accounts on this page?</span>
+        <div class="confirm-actions">
+          <button id="confirmStartBtn" type="button" class="btn danger small">Yes, Start</button>
+          <button id="cancelStartBtn" type="button" class="btn secondary small">Cancel</button>
+        </div>
+      </div>
+
+      <div id="activeControls" class="control-row hidden">
+        <button id="pauseResumeBtn" type="button" class="btn secondary flex-1">Pause</button>
+        <button id="stopBtn" type="button" class="btn danger flex-1">Stop</button>
+      </div>
+    </section>
+
+    <section class="card settings-card">
+      <h2>Settings</h2>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Delay (seconds)</span>
+          <input id="delayInput" type="number" min="0.5" max="15" step="0.5" value="1.5" />
+        </label>
+        <label class="field">
+          <span>Max unfollows (0 = all)</span>
+          <input id="maxUnfollowsInput" type="number" min="0" step="1" value="0" placeholder="0" />
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="skipFollowersInput" type="checkbox" />
+        <span>Skip accounts that follow you back</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input id="dryRunInput" type="checkbox" />
+        <span>Dry Run (simulate without unfollowing)</span>
+      </label>
+
+      <label class="field">
+        <span>Whitelist handles to keep</span>
+        <textarea id="whitelistInput" rows="2" placeholder="@friend1, @friend2"></textarea>
+      </label>
+    </section>
+
+    <section class="card log-card">
+      <div class="log-header">
+        <h2>Activity Log</h2>
+        <button id="clearLogBtn" type="button" class="link-btn">Reset</button>
+      </div>
+      <ul id="logList" class="log-list">
+        <li class="log-empty">No activity yet.</li>
+      </ul>
+    </section>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,915 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const engine = require('../engine.js');
+
+const {
+  SELECTORS,
+  isFollowingPage,
+  parseWhitelist,
+  extractUserInfo,
+  detectRateLimit,
+  createUnfollowController,
+} = engine;
+
+// --- Minimal DOM mock helpers ---
+
+function createMockButton({ userId, handle, followsYou = false, onClick }) {
+  const cell = {
+    textContent: handle ? `@${handle}` : '',
+    querySelectorAll(selector) {
+      if (selector === 'a[href^="/"]' && handle) {
+        return [
+          {
+            getAttribute(attr) {
+              return attr === 'href' ? `/${handle}` : null;
+            },
+          },
+        ];
+      }
+      return [];
+    },
+    querySelector(selector) {
+      if (selector === SELECTORS.followsYou && followsYou) {
+        return { textContent: 'Follows you' };
+      }
+      return null;
+    },
+  };
+
+  return {
+    getAttribute(attr) {
+      return attr === 'data-testid' ? userId : null;
+    },
+    closest(selector) {
+      return selector === SELECTORS.userCell ? cell : null;
+    },
+    scrollIntoView() {},
+    click() {
+      if (onClick) onClick();
+    },
+  };
+}
+
+function createMockEnv({ url = 'https://x.com/alice/following', users = [], onScrollBatch } = {}) {
+  let activeConfirm = null;
+  let toasts = [];
+  let buttons = [];
+  const clickLog = [];
+  let scrollCalls = 0;
+
+  function buildButton(u) {
+    return createMockButton({
+      userId: u.userId,
+      handle: u.handle,
+      followsYou: u.followsYou,
+      onClick() {
+        clickLog.push({ type: 'unfollow', userId: u.userId, handle: u.handle });
+        // Ensure sequential execution: no second confirm modal may be active concurrently.
+        assert.equal(activeConfirm, null, `Concurrent unfollow click detected for ${u.handle}`);
+        if (u.noModal) return;
+        activeConfirm = {
+          click() {
+            clickLog.push({ type: 'confirm', userId: u.userId, handle: u.handle });
+            activeConfirm = null;
+            if (!u.keepAfterConfirm) {
+              buttons = buttons.filter((b) => b.getAttribute('data-testid') !== u.userId);
+            }
+          },
+        };
+      },
+    });
+  }
+
+  buttons = users.map(buildButton);
+
+  const doc = {
+    body: { scrollHeight: 2000 },
+    querySelector(selector) {
+      if (selector === SELECTORS.confirmButton) return activeConfirm;
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.unfollowButton) return buttons.slice();
+      if (selector === SELECTORS.toast) return toasts.slice();
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: url },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {
+      scrollCalls += 1;
+      if (onScrollBatch) {
+        const nextUsers = onScrollBatch(scrollCalls) || [];
+        if (nextUsers.length > 0) {
+          buttons.push(...nextUsers.map(buildButton));
+        }
+      }
+    },
+    scrollTo() {},
+  };
+
+  return {
+    doc,
+    win,
+    clickLog,
+    getScrollCalls: () => scrollCalls,
+    setUrl: (nextUrl) => {
+      win.location.href = nextUrl;
+    },
+    setToasts: (messages) => {
+      toasts = messages.map((text) => ({ textContent: text }));
+    },
+  };
+}
+
+function flushMicrotasks() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function waitUntil(predicate, maxTicks = 200) {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (predicate()) return;
+    await flushMicrotasks();
+  }
+  throw new Error('Timed out waiting for condition in test');
+}
+
+// --- Tests ---
+
+test('isFollowingPage accepts valid x.com and twitter.com following URLs and rejects others', () => {
+  assert.equal(isFollowingPage('https://x.com/jack/following'), true);
+  assert.equal(isFollowingPage('https://twitter.com/user_123/following/'), true);
+  assert.equal(isFollowingPage('https://www.x.com/Dev_Account/following?s=20#top'), true);
+
+  assert.equal(isFollowingPage('https://x.com/home'), false);
+  assert.equal(isFollowingPage('https://x.com/i/following'), false);
+  assert.equal(isFollowingPage('https://x.com/explore/following'), false);
+  assert.equal(isFollowingPage('https://x.com/jack/followers'), false);
+  assert.equal(isFollowingPage('https://x.com/jack'), false);
+  assert.equal(isFollowingPage('https://example.com/jack/following'), false);
+  assert.equal(isFollowingPage('not-a-url'), false);
+  assert.equal(isFollowingPage(''), false);
+});
+
+test('parseWhitelist parses, strips @, lowercases, and deduplicates handles', () => {
+  const set = parseWhitelist(' @Alice, bob;\n@CHARLIE  alice\t@Bob ');
+  assert.deepEqual([...set], ['alice', 'bob', 'charlie']);
+  assert.equal(parseWhitelist('   ').size, 0);
+});
+
+test('extractUserInfo extracts userId, handle, and followsYou status', () => {
+  const btn = createMockButton({ userId: '12345-unfollow', handle: 'JaneDoe', followsYou: true });
+  assert.deepEqual(extractUserInfo(btn), {
+    userId: '12345-unfollow',
+    handle: 'janedoe',
+    followsYou: true,
+  });
+});
+
+test('controller unfollows sequentially, resets retries on progress, and stops after retryLimit empty batches', async () => {
+  let batchLoaded = false;
+  const env = createMockEnv({
+    users: [
+      { userId: '1-unfollow', handle: 'one' },
+      { userId: '2-unfollow', handle: 'two' },
+    ],
+    onScrollBatch(scrollCall) {
+      // Load one more user after first empty check to confirm retryCount resets on progress.
+      if (scrollCall === 2 && !batchLoaded) {
+        batchLoaded = true;
+        return [{ userId: '3-unfollow', handle: 'three' }];
+      }
+      return [];
+    },
+  });
+
+  const controller = createUnfollowController({
+    doc: env.doc,
+    win: env.win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  const res = controller.start({ delaySeconds: 0.1, retryLimit: 2, enableJitter: false, scrollWaitMs: 0 });
+  assert.equal(res.ok, true);
+
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const finalState = controller.getState();
+  assert.equal(finalState.stats.unfollowed, 3);
+  assert.equal(finalState.stats.failed, 0);
+  // Strictly alternating unfollow -> confirm for each user
+  assert.deepEqual(env.clickLog, [
+    { type: 'unfollow', userId: '1-unfollow', handle: 'one' },
+    { type: 'confirm', userId: '1-unfollow', handle: 'one' },
+    { type: 'unfollow', userId: '2-unfollow', handle: 'two' },
+    { type: 'confirm', userId: '2-unfollow', handle: 'two' },
+    { type: 'unfollow', userId: '3-unfollow', handle: 'three' },
+    { type: 'confirm', userId: '3-unfollow', handle: 'three' },
+  ]);
+});
+
+test('whitelist, skipFollowers, and maxUnfollows are respected', async () => {
+  const env = createMockEnv({
+    users: [
+      { userId: '1-unfollow', handle: 'keepme', followsYou: false },
+      { userId: '2-unfollow', handle: 'mutual', followsYou: true },
+      { userId: '3-unfollow', handle: 'target1', followsYou: false },
+      { userId: '4-unfollow', handle: 'target2', followsYou: false },
+    ],
+  });
+
+  const controller = createUnfollowController({
+    doc: env.doc,
+    win: env.win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({
+    delaySeconds: 0,
+    retryLimit: 2,
+    maxUnfollows: 1,
+    skipFollowers: true,
+    whitelist: '@keepme',
+    enableJitter: false,
+    scrollWaitMs: 0,
+  });
+
+  await waitUntil(() => controller.getState().status === 'done');
+  const st = controller.getState();
+  assert.equal(st.stats.skippedWhitelist, 1);
+  assert.equal(st.stats.skippedFollowers, 1);
+  assert.equal(st.stats.unfollowed, 1);
+  assert.deepEqual(env.clickLog, [
+    { type: 'unfollow', userId: '3-unfollow', handle: 'target1' },
+    { type: 'confirm', userId: '3-unfollow', handle: 'target1' },
+  ]);
+});
+
+test('dryRun simulates without clicking any unfollow or confirm buttons', async () => {
+  const env = createMockEnv({
+    users: [
+      { userId: '1-unfollow', handle: 'alpha' },
+      { userId: '2-unfollow', handle: 'beta' },
+    ],
+  });
+
+  const controller = createUnfollowController({
+    doc: env.doc,
+    win: env.win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ dryRun: true, retryLimit: 1, delaySeconds: 0, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  assert.equal(controller.getState().stats.unfollowed, 2);
+  assert.equal(env.clickLog.length, 0);
+});
+
+test('pause, resume, and stop control execution cleanly', async () => {
+  let releaseSleep;
+  const env = createMockEnv({
+    users: [
+      { userId: '1-unfollow', handle: 'one' },
+      { userId: '2-unfollow', handle: 'two' },
+      { userId: '3-unfollow', handle: 'three' },
+    ],
+  });
+
+  const controller = createUnfollowController({
+    doc: env.doc,
+    win: env.win,
+    sleepFn: () =>
+      new Promise((resolve) => {
+        releaseSleep = resolve;
+      }),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0.1, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().stats.unfollowed === 1 && typeof releaseSleep === 'function');
+
+  const pauseRes = controller.pause();
+  assert.equal(pauseRes.ok, true);
+  assert.equal(controller.getState().status, 'paused');
+
+  // Unblock the pending sleep; loop should remain paused before clicking user 2.
+  const prevRelease = releaseSleep;
+  releaseSleep = null;
+  prevRelease();
+  await flushMicrotasks();
+  assert.equal(controller.getState().stats.unfollowed, 1);
+
+  const resumeRes = controller.resume();
+  assert.equal(resumeRes.ok, true);
+  await waitUntil(() => controller.getState().stats.unfollowed === 2);
+
+  const stopRes = controller.stop();
+  assert.equal(stopRes.ok, true);
+  assert.equal(controller.getState().status, 'stopped');
+  if (releaseSleep) releaseSleep();
+});
+
+test('rate-limit toast auto-pauses into rate_limited state and allows resume', async () => {
+  const env = createMockEnv({
+    users: [
+      { userId: '1-unfollow', handle: 'one' },
+      { userId: '2-unfollow', handle: 'two' },
+    ],
+  });
+
+  const controller = createUnfollowController({
+    doc: env.doc,
+    win: env.win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  // Trigger a rate-limit toast immediately
+  env.setToasts(['Rate limit exceeded. Please try again later.']);
+
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'rate_limited');
+
+  assert.equal(controller.getState().stats.unfollowed, 1);
+
+  // Clear toast and resume
+  env.setToasts([]);
+  controller.resume();
+  await waitUntil(() => controller.getState().status === 'done');
+  assert.equal(controller.getState().stats.unfollowed, 2);
+});
+
+test('detectRateLimit identifies rate limit toast patterns', () => {
+  const makeDoc = (text) => ({
+    querySelectorAll: () => [{ textContent: text }],
+  });
+  assert.equal(detectRateLimit(makeDoc('You are rate limited. Try again later.')), true);
+  assert.equal(detectRateLimit(makeDoc('Unfollowed @user')), false);
+});
+
+test('unfollows more than 5 accounts across virtualized detached batches with auto-scrolling', async () => {
+  let buttons = [];
+  let scrollByCalls = 0;
+  let scrollToCalls = 0;
+  let stage = 0;
+  const clickLog = [];
+  let activeConfirm = null;
+
+  function makeVirtualizedButton(idx) {
+    const userId = `${idx}-unfollow`;
+    const handle = `user${idx}`;
+    const btn = createMockButton({
+      userId,
+      handle,
+      onClick() {
+        assert.equal(activeConfirm, null);
+        clickLog.push(userId);
+        activeConfirm = {
+          click() {
+            activeConfirm = null;
+            btn.isConnected = false;
+            buttons = buttons.filter((b) => b !== btn);
+          },
+        };
+      },
+    });
+    btn.isConnected = true;
+    return btn;
+  }
+
+  // Batch 1: 3 users
+  buttons = [1, 2, 3].map(makeVirtualizedButton);
+
+  const doc = {
+    documentElement: { scrollHeight: 2000 },
+    body: { scrollHeight: 2000 },
+    querySelector(selector) {
+      if (selector === SELECTORS.confirmButton) return activeConfirm;
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.unfollowButton) return buttons.slice();
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy(_dx, dy) {
+      scrollByCalls += 1;
+      win.scrollY = Math.max(0, win.scrollY + dy);
+      if (buttons.length === 0 && stage === 0) {
+        stage = 1;
+        // Batch 2: 3 more users + detached stale node from batch 1
+        const stale = makeVirtualizedButton(999);
+        stale.isConnected = false;
+        buttons = [stale, makeVirtualizedButton(4), makeVirtualizedButton(5), makeVirtualizedButton(6)];
+      } else if (buttons.filter((b) => b.isConnected !== false).length === 0 && stage === 1) {
+        stage = 2;
+        // Batch 3: 2 more users (total 8 > 5)
+        buttons = [makeVirtualizedButton(7), makeVirtualizedButton(8)];
+      }
+    },
+    scrollTo(_x, y) {
+      scrollToCalls += 1;
+      win.scrollY = y;
+    },
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0, retryLimit: 2, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(st.stats.unfollowed, 8);
+  assert.equal(st.stats.failed, 0);
+  assert.equal(clickLog.length, 8);
+  assert.ok(scrollByCalls >= 8, `Expected auto-scrolling via scrollBy, got ${scrollByCalls}`);
+  assert.ok(scrollToCalls >= 1, `Expected scrollTo bottom calls, got ${scrollToCalls}`);
+});
+
+test('waits patiently for loading spinner before counting retries and processes newly loaded users', async () => {
+  let spinnerChecks = 0;
+  let loadedBatch2 = false;
+  let activeConfirm = null;
+
+  function makeUser(idx) {
+    const userId = `${idx}-unfollow`;
+    const btn = createMockButton({
+      userId,
+      handle: `spinneruser${idx}`,
+      onClick() {
+        activeConfirm = {
+          click() {
+            activeConfirm = null;
+            buttons = buttons.filter((b) => b !== btn);
+          },
+        };
+      },
+    });
+    btn.isConnected = true;
+    return btn;
+  }
+
+  let buttons = [makeUser(1)];
+
+  const doc = {
+    body: { scrollHeight: 1500 },
+    querySelector(selector) {
+      if (selector === SELECTORS.confirmButton) return activeConfirm;
+      if (selector === SELECTORS.primaryColumn) return doc;
+      if (selector === SELECTORS.progressBar) {
+        if (!loadedBatch2) {
+          spinnerChecks += 1;
+          return { role: 'progressbar' };
+        }
+        return null;
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.unfollowButton) return buttons.slice();
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {
+      if (!loadedBatch2 && spinnerChecks === 3) {
+        loadedBatch2 = true;
+        buttons = [makeUser(2)];
+      }
+    },
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  // retryLimit: 1 would stop immediately if spinner wasn't respected
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(spinnerChecks, 3);
+  assert.equal(st.stats.unfollowed, 2);
+  assert.equal(st.stats.failed, 0);
+});
+
+test('counts direct -follow toggle and fallback dialog Unfollow button as unfollowed', async () => {
+  let activeDialog = null;
+  let directId = '10-unfollow';
+
+  const directBtn = {
+    isConnected: true,
+    getAttribute(attr) {
+      return attr === 'data-testid' ? directId : null;
+    },
+    closest(selector) {
+      if (selector !== SELECTORS.userCell) return null;
+      return {
+        textContent: '@directuser',
+        querySelectorAll: () => [{ getAttribute: () => '/directuser' }],
+        querySelector: () => null,
+      };
+    },
+    scrollIntoView() {},
+    click() {
+      // Immediately flips data-testid to -follow without opening confirmationSheetConfirm
+      directId = '10-follow';
+    },
+  };
+
+  let dialogOpen = false;
+  const fallbackBtn = {
+    isConnected: true,
+    getAttribute(attr) {
+      return attr === 'data-testid' ? '20-unfollow' : null;
+    },
+    closest(selector) {
+      if (selector !== SELECTORS.userCell) return null;
+      return {
+        textContent: '@dialoguser',
+        querySelectorAll: () => [{ getAttribute: () => '/dialoguser' }],
+        querySelector: () => null,
+      };
+    },
+    scrollIntoView() {},
+    click() {
+      dialogOpen = true;
+      activeDialog = {
+        querySelectorAll(sel) {
+          if (sel === 'button, [role="button"]') {
+            return [
+              { textContent: 'Cancel', click() {} },
+              {
+                textContent: 'Unfollow',
+                click() {
+                  dialogOpen = false;
+                  activeDialog = null;
+                  buttons = buttons.filter((b) => b !== fallbackBtn);
+                },
+              },
+            ];
+          }
+          return [];
+        },
+      };
+    },
+  };
+
+  let buttons = [directBtn, fallbackBtn];
+
+  const doc = {
+    body: { scrollHeight: 1500 },
+    querySelector(selector) {
+      if (selector === SELECTORS.confirmButton) return null;
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.unfollowButton) {
+        return buttons.filter((b) => (b.getAttribute('data-testid') || '').endsWith('-unfollow'));
+      }
+      if (selector === SELECTORS.dialog) {
+        return dialogOpen && activeDialog ? [activeDialog] : [];
+      }
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(st.stats.unfollowed, 2);
+  assert.equal(st.stats.failed, 0);
+});
+
+test('scrollHeight growth resets retry counter so loading continues', async () => {
+  let scrollAttempts = 0;
+  let activeConfirm = null;
+
+  function makeUser(idx) {
+    const btn = createMockButton({
+      userId: `${idx}-unfollow`,
+      handle: `growth${idx}`,
+      onClick() {
+        activeConfirm = {
+          click() {
+            activeConfirm = null;
+            buttons = buttons.filter((b) => b !== btn);
+          },
+        };
+      },
+    });
+    btn.isConnected = true;
+    return btn;
+  }
+
+  let buttons = [makeUser(1)];
+
+  const doc = {
+    documentElement: { scrollHeight: 1000 },
+    body: { scrollHeight: 1000 },
+    querySelector(selector) {
+      if (selector === SELECTORS.confirmButton) return activeConfirm;
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === SELECTORS.unfollowButton) return buttons.slice();
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {
+      if (buttons.length === 0) {
+        scrollAttempts += 1;
+        // First two empty scroll attempts grow scrollHeight before yielding user 2 on attempt 2
+        if (scrollAttempts === 1) {
+          doc.documentElement.scrollHeight = 1500;
+          doc.body.scrollHeight = 1500;
+        } else if (scrollAttempts === 2) {
+          doc.documentElement.scrollHeight = 2000;
+          doc.body.scrollHeight = 2000;
+          buttons = [makeUser(2)];
+        }
+      }
+    },
+    scrollTo() {},
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  // With retryLimit: 2, attempt 1 would reach 1/2 and attempt 2 would have stopped if scrollHeight growth hadn't reset retryCount
+  controller.start({ delaySeconds: 0, retryLimit: 2, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(st.stats.unfollowed, 2);
+  assert.equal(st.stats.failed, 0);
+});
+
+test('supports X 2026 Tailwind DOM without data-testid or role="dialog" and ignores Following nav tab', async () => {
+  let navTabClicked = false;
+  let portalConfirmBtn = null;
+  const unfollowedHandles = [];
+
+  const navTabBtn = {
+    isConnected: true,
+    tagName: 'BUTTON',
+    textContent: 'Following',
+    getAttribute(attr) {
+      return attr === 'role' ? 'tab' : null;
+    },
+    closest(selector) {
+      if (selector === '[role="tab"]' || (selector && selector.includes('[role="tablist"]'))) return navTabBtn;
+      if (selector === 'button, [role="button"]') return navTabBtn;
+      return null;
+    },
+    click() {
+      navTabClicked = true;
+    },
+  };
+
+  function makeTailwindRow(handle) {
+    let labelText = 'Following';
+    const row = {
+      tagName: 'DIV',
+      get textContent() {
+        return `Display Name @${handle} ${labelText}`;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'a[href^="/"]') {
+          return [{ getAttribute: (a) => (a === 'href' ? `/${handle}` : null) }];
+        }
+        if (sel === 'button, [role="button"]') {
+          return [btn];
+        }
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      parentElement: null,
+    };
+
+    const btn = {
+      isConnected: true,
+      tagName: 'BUTTON',
+      parentElement: row,
+      get textContent() {
+        // Represents <span class="min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap">Following</span>
+        return labelText;
+      },
+      getAttribute() {
+        return null; // No data-testid, no aria-label
+      },
+      closest(selector) {
+        if (selector === 'button, [role="button"]') return btn;
+        return null;
+      },
+      scrollIntoView() {},
+      click() {
+        portalConfirmBtn = {
+          isConnected: true,
+          tagName: 'BUTTON',
+          textContent: 'Unfollow',
+          getAttribute() {
+            return null;
+          },
+          closest() {
+            return null;
+          },
+          click() {
+            unfollowedHandles.push(handle);
+            labelText = 'Follow';
+            portalConfirmBtn = null;
+          },
+        };
+      },
+    };
+
+    return { row, btn };
+  }
+
+  const row1 = makeTailwindRow('tailwind_one');
+  const row2 = makeTailwindRow('tailwind_two');
+  const mainButtons = [navTabBtn, row1.btn, row2.btn];
+
+  const mainEl = {
+    querySelectorAll(selector) {
+      if (selector === 'button, [role="button"]') {
+        return mainButtons.slice();
+      }
+      return [];
+    },
+    querySelector() {
+      return null;
+    },
+  };
+
+  const doc = {
+    body: { scrollHeight: 1600 },
+    querySelector(selector) {
+      if (selector === SELECTORS.main) return mainEl;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === `${SELECTORS.layers} button, ${SELECTORS.layers} [role="button"]`) {
+        return portalConfirmBtn ? [portalConfirmBtn] : [];
+      }
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(navTabClicked, false, 'Must not click the Following navigation tab');
+  assert.deepEqual(unfollowedHandles, ['tailwind_one', 'tailwind_two']);
+  assert.equal(st.stats.unfollowed, 2);
+  assert.equal(st.stats.failed, 0);
+});
+
+test('supports aria-label="Following @handle" button switching directly to "Follow" text', async () => {
+  let currentText = 'Following';
+  let currentAria = 'Following @ariauser';
+
+  const row = {
+    tagName: 'DIV',
+    get textContent() {
+      return `@ariauser ${currentText}`;
+    },
+    querySelectorAll(sel) {
+      if (sel === 'a[href^="/"]') return [{ getAttribute: () => '/ariauser' }];
+      if (sel === 'button, [role="button"]') return [ariaBtn];
+      return [];
+    },
+    querySelector: () => null,
+    parentElement: null,
+  };
+
+  const ariaBtn = {
+    isConnected: true,
+    tagName: 'BUTTON',
+    parentElement: row,
+    get textContent() {
+      return currentText;
+    },
+    getAttribute(attr) {
+      if (attr === 'aria-label') return currentAria;
+      return null;
+    },
+    closest(selector) {
+      if (selector === 'button, [role="button"]') return ariaBtn;
+      return null;
+    },
+    scrollIntoView() {},
+    click() {
+      currentText = 'Follow';
+      currentAria = 'Follow @ariauser';
+    },
+  };
+
+  const doc = {
+    body: { scrollHeight: 1000 },
+    querySelector(selector) {
+      if (selector === SELECTORS.primaryColumn) return doc;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === 'button[aria-label], [role="button"][aria-label]') return [ariaBtn];
+      if (selector === 'button, [role="button"]') return [ariaBtn];
+      return [];
+    },
+  };
+
+  const win = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const controller = createUnfollowController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(st.stats.unfollowed, 1);
+  assert.equal(st.stats.failed, 0);
+});
