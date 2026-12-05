@@ -26,6 +26,8 @@
     /^(following|abonniert|gefolgt|siguiendo|abonnements|seguindo|seguiti|フォロー中|팔로잉)$/i;
   const FOLLOW_BTN_TEXT_RE =
     /^(follow|follow back|folgen|zurückfolgen|seguir|suivre|segui|フォローする|팔로우)$/i;
+  const REQUESTED_BTN_TEXT_RE =
+    /^(requested|angefragt|solicitado|demandé|richiesto|リクエスト済み|요청됨)$/i;
   const CONFIRM_UNFOLLOW_TEXT_RE =
     /^(unfollow|nicht mehr folgen|entfolgen|dejar de seguir|ne plus suivre|deixar de seguir|non seguire più|フォローをやめる|팔로우 취소)$/i;
 
@@ -71,6 +73,16 @@
     delaySeconds: 3.0,
     retryLimit: 10,
     maxUnfollows: 0,
+    exceptions: [],
+    dryRun: false,
+    enableJitter: true,
+    scrollWaitMs: 2000,
+  });
+
+  const DEFAULT_FOLLOW_CONFIG = Object.freeze({
+    delaySeconds: 3.0,
+    retryLimit: 10,
+    maxFollows: 0,
     exceptions: [],
     dryRun: false,
     enableJitter: true,
@@ -306,43 +318,63 @@
     const buttons = dialog.querySelectorAll('button, [role="button"]');
     for (const btn of buttons) {
       const text = ((btn && btn.textContent) || '').trim();
-      if (FOLLOWING_BTN_TEXT_RE.test(text)) {
+      if (FOLLOWING_BTN_TEXT_RE.test(text) || FOLLOW_BTN_TEXT_RE.test(text)) {
         return true;
       }
     }
     return false;
   }
 
-  function findFollowingDialog(doc, urlString, win) {
+  function findUserListDialog(doc, urlString, win, opts) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     const dialogs = doc.querySelectorAll(SELECTORS.dialog);
     for (const dialog of dialogs) {
       if (!isElementVisible(dialog, win)) continue;
       if (isConfirmationDialog(dialog, win)) continue;
       if (isRateLimitElement(dialog)) continue;
-      if (getDirectDialogHeadingMatch(dialog, FOLLOWERS_HEADING_RE)) continue;
+      if (getDirectDialogHeadingMatch(dialog, opts.rejectHeadingRe)) continue;
 
-      if (getDirectDialogHeadingMatch(dialog, FOLLOWING_HEADING_RE)) {
+      if (getDirectDialogHeadingMatch(dialog, opts.acceptHeadingRe)) {
         return dialog;
       }
 
-      if (isFollowingUrl(urlString) && dialogLooksLikeUserList(dialog)) {
+      if (opts.urlCheck(urlString) && dialogLooksLikeUserList(dialog)) {
         return dialog;
       }
     }
     return null;
   }
 
-  function hasFollowersDialog(doc, win) {
+  function findFollowingDialog(doc, urlString, win) {
+    return findUserListDialog(doc, urlString, win, {
+      acceptHeadingRe: FOLLOWING_HEADING_RE,
+      rejectHeadingRe: FOLLOWERS_HEADING_RE,
+      urlCheck: isFollowingUrl,
+    });
+  }
+
+  function findFollowersDialog(doc, urlString, win) {
+    return findUserListDialog(doc, urlString, win, {
+      acceptHeadingRe: FOLLOWERS_HEADING_RE,
+      rejectHeadingRe: FOLLOWING_HEADING_RE,
+      urlCheck: isFollowersUrl,
+    });
+  }
+
+  function hasDialogHeading(doc, headingRe, win) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return false;
     const dialogs = doc.querySelectorAll(SELECTORS.dialog);
     for (const dialog of dialogs) {
       if (!isElementVisible(dialog, win)) continue;
-      if (getDirectDialogHeadingMatch(dialog, FOLLOWERS_HEADING_RE)) {
+      if (getDirectDialogHeadingMatch(dialog, headingRe)) {
         return true;
       }
     }
     return false;
+  }
+
+  function hasFollowersDialog(doc, win) {
+    return hasDialogHeading(doc, FOLLOWERS_HEADING_RE, win);
   }
 
   function isFollowingContext(urlString, doc, win) {
@@ -350,6 +382,14 @@
     if (isFollowersUrl(urlString)) return false;
     if (findFollowingDialog(doc, urlString, win)) return true;
     if (isFollowingUrl(urlString) && !hasFollowersDialog(doc, win)) return true;
+    return false;
+  }
+
+  function isFollowersContext(urlString, doc, win) {
+    if (!isInstagramHostUrl(urlString)) return false;
+    if (isFollowingUrl(urlString)) return false;
+    if (findFollowersDialog(doc, urlString, win)) return true;
+    if (isFollowersUrl(urlString) && !hasDialogHeading(doc, FOLLOWING_HEADING_RE, win)) return true;
     return false;
   }
 
@@ -436,13 +476,13 @@
     return false;
   }
 
-  function countFollowingButtonsIn(el) {
+  function countUserActionButtonsIn(el) {
     if (!el || typeof el.querySelectorAll !== 'function') return 0;
     const btns = el.querySelectorAll('button, [role="button"]');
     let count = 0;
     for (const btn of btns) {
       const text = ((btn && btn.textContent) || '').trim();
-      if (FOLLOWING_BTN_TEXT_RE.test(text)) {
+      if (FOLLOWING_BTN_TEXT_RE.test(text) || FOLLOW_BTN_TEXT_RE.test(text)) {
         count += 1;
       }
     }
@@ -462,7 +502,7 @@
       if (typeof current.matches === 'function' && current.matches(SELECTORS.dialog)) {
         break;
       }
-      if ((hasProfileLink(current) || hasProfileAvatar(current)) && countFollowingButtonsIn(current) <= 1) {
+      if ((hasProfileLink(current) || hasProfileAvatar(current)) && countUserActionButtonsIn(current) <= 1) {
         return current;
       }
       current = current.parentElement || null;
@@ -484,7 +524,7 @@
     return false;
   }
 
-  function findUnfollowButtons(scope, doc, win) {
+  function findActionButtons(scope, doc, win, textRe) {
     const target = scope || doc;
     if (!target || typeof target.querySelectorAll !== 'function') return [];
 
@@ -500,7 +540,7 @@
       if (!isElementVisible(btn, win)) continue;
 
       const text = ((btn && btn.textContent) || '').trim();
-      if (!FOLLOWING_BTN_TEXT_RE.test(text)) continue;
+      if (!textRe.test(text)) continue;
 
       if (findUserRow(btn, target)) {
         seen.add(btn);
@@ -509,6 +549,14 @@
     }
 
     return results;
+  }
+
+  function findUnfollowButtons(scope, doc, win) {
+    return findActionButtons(scope, doc, win, FOLLOWING_BTN_TEXT_RE);
+  }
+
+  function findFollowButtons(scope, win) {
+    return findActionButtons(scope, null, win, FOLLOW_BTN_TEXT_RE);
   }
 
   function extractUserInfo(button, scope) {
@@ -611,6 +659,30 @@
     return false;
   }
 
+  function isButtonFollowed(button, row) {
+    if (button && typeof button.textContent === 'string') {
+      const text = button.textContent.trim();
+      if (FOLLOWING_BTN_TEXT_RE.test(text) || REQUESTED_BTN_TEXT_RE.test(text)) {
+        return true;
+      }
+    }
+
+    if (button && button.isConnected === false) {
+      const rowHasFollowed =
+        row && row.isConnected !== false && typeof row.querySelectorAll === 'function'
+          ? Array.from(row.querySelectorAll('button, [role="button"]')).some((b) => {
+              const t = ((b && b.textContent) || '').trim();
+              return FOLLOWING_BTN_TEXT_RE.test(t) || REQUESTED_BTN_TEXT_RE.test(t);
+            })
+          : false;
+      if (rowHasFollowed || !row || row.isConnected === false) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   function detectRateLimit(doc, followingDialog) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return false;
 
@@ -638,27 +710,43 @@
     return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   }
 
-  function sanitizeConfig(raw) {
+  function sanitizeBaseConfig(raw, defaults) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const delay = Number(src.delaySeconds);
     const retry = Number(src.retryLimit);
-    const max = Number(src.maxUnfollows);
     const scrollWait = Number(src.scrollWaitMs);
     return {
-      delaySeconds: Number.isFinite(delay) && delay >= 0 ? Math.min(delay, 60) : DEFAULT_CONFIG.delaySeconds,
-      retryLimit: Number.isFinite(retry) && retry >= 1 ? Math.floor(retry) : DEFAULT_CONFIG.retryLimit,
-      maxUnfollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
+      delaySeconds: Number.isFinite(delay) && delay >= 0 ? Math.min(delay, 60) : defaults.delaySeconds,
+      retryLimit: Number.isFinite(retry) && retry >= 1 ? Math.floor(retry) : defaults.retryLimit,
       exceptions: parseExceptionList(src.exceptions),
       dryRun: Boolean(src.dryRun),
-      enableJitter: src.enableJitter === undefined ? DEFAULT_CONFIG.enableJitter : Boolean(src.enableJitter),
-      scrollWaitMs: Number.isFinite(scrollWait) && scrollWait >= 0 ? scrollWait : DEFAULT_CONFIG.scrollWaitMs,
+      enableJitter: src.enableJitter === undefined ? defaults.enableJitter : Boolean(src.enableJitter),
+      scrollWaitMs: Number.isFinite(scrollWait) && scrollWait >= 0 ? scrollWait : defaults.scrollWaitMs,
+    };
+  }
+
+  function sanitizeConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const max = Number(src.maxUnfollows);
+    return {
+      ...sanitizeBaseConfig(src, DEFAULT_CONFIG),
+      maxUnfollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
+    };
+  }
+
+  function sanitizeFollowConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const max = Number(src.maxFollows);
+    return {
+      ...sanitizeBaseConfig(src, DEFAULT_FOLLOW_CONFIG),
+      maxFollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
     };
   }
 
   /**
-   * Creates the sequential Instagram unfollow controller with injectable DOM/timer dependencies.
+   * Shared sequential Instagram loop/lifecycle controller for Unfollow and Follow Back modes.
    */
-  function createUnfollowController(deps = {}) {
+  function createIGLoopController(deps = {}, spec) {
     const doc = deps.doc || (typeof document !== 'undefined' ? document : null);
     const win = deps.win || (typeof window !== 'undefined' ? window : null);
     const onStateChange = typeof deps.onStateChange === 'function' ? deps.onStateChange : () => {};
@@ -676,13 +764,9 @@
 
     let state = {
       status: 'idle',
-      message: 'Ready on your Following list.',
-      stats: {
-        unfollowed: 0,
-        skippedExceptions: 0,
-        failed: 0,
-      },
-      config: { ...DEFAULT_CONFIG, exceptions: [] },
+      message: spec.readyMessage,
+      stats: { ...spec.initialStats },
+      config: { ...spec.defaultConfig, exceptions: [] },
       logs: [],
     };
 
@@ -746,32 +830,19 @@
       return !stopRequested && token === runToken;
     }
 
-    async function waitForConfirmOrUnfollowed(token, button, row, handle, scope, followingDialog, timeoutMs = 3000) {
-      const interval = 100;
+    async function pollUntil(token, timeoutMs, intervalMs, probe) {
       let elapsed = 0;
       while (elapsed <= timeoutMs) {
-        if (stopRequested || token !== runToken) return { confirmBtn: null, alreadyUnfollowed: false };
-        const confirmBtn = findConfirmButton(doc, button, followingDialog, win);
-        if (confirmBtn) return { confirmBtn, alreadyUnfollowed: false };
-        if (isButtonUnfollowed(button, row, handle, scope)) {
-          return { confirmBtn: null, alreadyUnfollowed: true };
+        if (stopRequested || token !== runToken) return { aborted: true, result: null };
+        const result = probe(elapsed);
+        if (result !== null && result !== undefined && result !== false) {
+          return { aborted: false, result };
         }
         if (elapsed >= timeoutMs) break;
-        await sleepFn(interval);
-        elapsed += interval;
+        await sleepFn(intervalMs);
+        elapsed += intervalMs;
       }
-      return { confirmBtn: null, alreadyUnfollowed: false };
-    }
-
-    async function waitForConfirmDismiss(token, clickedButton, followingDialog, timeoutMs = 2000) {
-      const interval = 100;
-      let elapsed = 0;
-      while (elapsed < timeoutMs) {
-        if (stopRequested || token !== runToken) return;
-        if (!findConfirmButton(doc, clickedButton, followingDialog, win)) return;
-        await sleepFn(interval);
-        elapsed += interval;
-      }
+      return { aborted: false, result: null };
     }
 
     function setPausedState(status, message, logText) {
@@ -906,6 +977,20 @@
       return fallbackHeight;
     }
 
+    function scrollTargetIntoView(target) {
+      try {
+        if (target && typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      } catch {
+        try {
+          target.scrollIntoView(true);
+        } catch {
+          // Ignore scrollIntoView errors.
+        }
+      }
+    }
+
     async function runLoop(token, cfg) {
       const processedKeys = new Set();
       const processedElements = new WeakSet();
@@ -930,188 +1015,110 @@
         return false;
       };
 
-      const findNextButton = (scope) => {
-        const candidates = findUnfollowButtons(scope, doc, win);
-        for (const btn of candidates) {
-          const key = getKey(btn, scope);
-          if (!isAlreadyProcessed(btn, key)) {
-            return btn;
+      const ctx = {
+        doc,
+        win,
+        token,
+        cfg,
+        state,
+        emit,
+        addLog,
+        getKey,
+        markProcessed,
+        isAlreadyProcessed,
+        hasException: (handle) => Boolean(handle && exceptionSet.has(handle)),
+        hasAnyExceptions: () => exceptionSet.size > 0,
+        scrollContainerBy,
+        getRowAdvanceHeight,
+        scrollTargetIntoView,
+        interruptibleSleep,
+        pollUntil,
+        computeActionDelayMs,
+        isStopped: () => stopRequested || token !== runToken,
+        checkRateLimit: async (listDialog) => {
+          if (detectRateLimit(doc, listDialog)) {
+            setPausedState(
+              'rate_limited',
+              'Instagram rate limit or action block detected. Paused safely — wait before resuming.',
+              'Rate limit detected on page; auto-paused.'
+            );
+            return waitIfPaused(token);
           }
-        }
-        return null;
+          return true;
+        },
       };
 
       while (!stopRequested && token === runToken) {
         if (!(await waitIfPaused(token))) return;
 
         const currentUrl = win && win.location ? win.location.href : '';
-        if (!isFollowingContext(currentUrl, doc, win)) {
-          finishWith('stopped', 'Stopped: Following list was closed or page changed.', 'warn');
+        if (!spec.isValidContext(currentUrl, doc, win)) {
+          finishWith('stopped', spec.contextLostMsg, 'warn');
           return;
         }
 
-        if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
-          finishWith('done', `Reached limit of ${cfg.maxUnfollows} unfollows.`, 'success');
+        if (spec.isLimitReached(state.stats, cfg)) {
+          finishWith('done', spec.limitReachedMsg(cfg), 'success');
           return;
         }
 
-        const followingDialog = findFollowingDialog(doc, currentUrl, win);
+        const listDialog = spec.findListDialog(doc, currentUrl, win);
         const scope =
-          followingDialog || (doc && typeof doc.querySelector === 'function' && doc.querySelector(SELECTORS.main)) || doc;
-        const scrollContainer = findScrollContainer(followingDialog, doc, win);
-        const button = findNextButton(scope);
+          listDialog || (doc && typeof doc.querySelector === 'function' && doc.querySelector(SELECTORS.main)) || doc;
+        const scrollContainer = findScrollContainer(listDialog, doc, win);
 
-        if (button) {
+        const outcome = await spec.processNext(scope, listDialog, scrollContainer, ctx);
+
+        if (outcome === 'aborted' || stopRequested || token !== runToken) {
+          return;
+        }
+
+        if (outcome === 'limit') {
+          finishWith('done', spec.limitReachedMsg(cfg), 'success');
+          return;
+        }
+
+        if (outcome === 'processed') {
           retryCount = 0;
           spinnerWaits = 0;
-
-          const info = extractUserInfo(button, scope);
-          const row = findUserRow(button, scope);
-          const key = info.handle ? `@${info.handle}` : '';
-          const label = info.handle ? `@${info.handle}` : 'unknown account';
-
-          // Safety guard: never click unfollow on an unidentifiable account when exceptions are configured.
-          if (!info.handle && exceptionSet.size > 0) {
-            markProcessed(button, key);
-            state.stats.failed += 1;
-            addLog(
-              'warn',
-              'Skipped an account whose username could not be verified (protected while exceptions are set).'
-            );
-            emit();
-            scrollContainerBy(scrollContainer, getRowAdvanceHeight(row, button, 64));
-            continue;
-          }
-
-          if (info.handle && exceptionSet.has(info.handle)) {
-            markProcessed(button, key);
-            state.stats.skippedExceptions += 1;
-            addLog('info', `Kept ${label} (exception).`);
-            emit();
-            scrollContainerBy(scrollContainer, getRowAdvanceHeight(row, button, 64));
-            continue;
-          }
-
-          if (cfg.dryRun) {
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `[Dry run] Simulated unfollow (${state.stats.unfollowed})...`;
-            addLog('info', `[Dry run] Would unfollow ${label}.`);
-            emit();
-            scrollContainerBy(scrollContainer, getRowAdvanceHeight(row, button, 64));
-            const dryDelay = Math.min(computeActionDelayMs(cfg), 300);
-            if (!(await interruptibleSleep(dryDelay, token))) return;
-            continue;
-          }
-
-          try {
-            if (typeof button.scrollIntoView === 'function') {
-              button.scrollIntoView({ block: 'center', behavior: 'instant' });
-            }
-          } catch {
-            try {
-              button.scrollIntoView(true);
-            } catch {
-              // Ignore scrollIntoView errors.
-            }
-          }
-
-          const settleMs = Math.min(100, cfg.scrollWaitMs);
-          if (settleMs > 0) {
-            if (!(await interruptibleSleep(settleMs, token))) return;
-          }
-
-          if (typeof button.click === 'function') {
-            button.click();
-          }
-
-          const { confirmBtn, alreadyUnfollowed } = await waitForConfirmOrUnfollowed(
-            token,
-            button,
-            row,
-            info.handle,
-            scope,
-            followingDialog,
-            3000
-          );
-          if (stopRequested || token !== runToken) return;
-
-          if (confirmBtn) {
-            if (typeof confirmBtn.click === 'function') {
-              confirmBtn.click();
-            }
-            await waitForConfirmDismiss(token, button, followingDialog, 2000);
-            if (stopRequested || token !== runToken) return;
-
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
-            addLog('success', `Unfollowed ${label}.`);
-            emit();
-          } else if (alreadyUnfollowed) {
-            markProcessed(button, key);
-            state.stats.unfollowed += 1;
-            state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
-            addLog('success', `Unfollowed ${label}.`);
-            emit();
-          } else {
-            markProcessed(button, key);
-            state.stats.failed += 1;
-            addLog('warn', `No confirmation dialog appeared for ${label}; skipped.`);
-            emit();
-          }
-
-          scrollContainerBy(scrollContainer, getRowAdvanceHeight(row, button, 64));
-
-          if (detectRateLimit(doc, followingDialog)) {
-            setPausedState(
-              'rate_limited',
-              'Instagram rate limit or action block detected. Paused safely — wait before resuming.',
-              'Rate limit detected on page; auto-paused.'
-            );
-            if (!(await waitIfPaused(token))) return;
-          }
-
-          if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
-            finishWith('done', `Reached limit of ${cfg.maxUnfollows} unfollows.`, 'success');
+          if (spec.isLimitReached(state.stats, cfg)) {
+            finishWith('done', spec.limitReachedMsg(cfg), 'success');
             return;
           }
+          continue;
+        }
 
-          const waitMs = computeActionDelayMs(cfg);
-          if (!(await interruptibleSleep(waitMs, token))) return;
-        } else {
-          const prevHeight = getScrollMetrics(scrollContainer).maxScrollHeight;
-          const hasSpinner = Boolean(
-            scope && typeof scope.querySelector === 'function' && scope.querySelector(SELECTORS.progressBar)
-          );
+        const prevHeight = getScrollMetrics(scrollContainer).maxScrollHeight;
+        const hasSpinner = Boolean(
+          scope && typeof scope.querySelector === 'function' && scope.querySelector(SELECTORS.progressBar)
+        );
 
-          if (hasSpinner && spinnerWaits < 15) {
-            spinnerWaits += 1;
-            state.message = 'Waiting for Instagram to load more accounts...';
-            addLog('info', 'Waiting for Instagram to load more accounts...');
-            emit();
-            scrollContainerToBottom(scrollContainer);
-            if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
-            continue;
-          }
-
-          retryCount += 1;
-          if (retryCount >= cfg.retryLimit) {
-            finishWith('done', 'Finished! Reload or reopen Following to check if any accounts remain.', 'success');
-            return;
-          }
-
-          state.message = 'Scrolling down to load more accounts...';
-          addLog('info', `Scrolling to load more accounts (check ${retryCount}/${cfg.retryLimit})...`);
+        if (hasSpinner && spinnerWaits < 15) {
+          spinnerWaits += 1;
+          state.message = 'Waiting for Instagram to load more accounts...';
+          addLog('info', 'Waiting for Instagram to load more accounts...');
           emit();
-
-          if (!(await performScrollRefresh(scrollContainer, retryCount, token))) return;
+          scrollContainerToBottom(scrollContainer);
           if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
+          continue;
+        }
 
-          const newHeight = getScrollMetrics(scrollContainer).maxScrollHeight;
-          if (newHeight > prevHeight) {
-            retryCount = 0;
-          }
+        retryCount += 1;
+        if (retryCount >= cfg.retryLimit) {
+          finishWith('done', spec.doneMessage, 'success');
+          return;
+        }
+
+        state.message = 'Scrolling down to load more accounts...';
+        addLog('info', `Scrolling to load more accounts (check ${retryCount}/${cfg.retryLimit})...`);
+        emit();
+
+        if (!(await performScrollRefresh(scrollContainer, retryCount, token))) return;
+        if (!(await interruptibleSleep(cfg.scrollWaitMs, token))) return;
+
+        const newHeight = getScrollMetrics(scrollContainer).maxScrollHeight;
+        if (newHeight > prevHeight) {
+          retryCount = 0;
         }
       }
     }
@@ -1121,11 +1128,11 @@
         return { ok: false, error: 'Already active.', state: cloneState() };
       }
       const currentUrl = win && win.location ? win.location.href : '';
-      if (!isFollowingContext(currentUrl, doc, win)) {
-        return { ok: false, error: 'Open your Instagram Following list first.', state: cloneState() };
+      if (!spec.isValidContext(currentUrl, doc, win)) {
+        return { ok: false, error: spec.invalidContextError, state: cloneState() };
       }
 
-      const cfg = sanitizeConfig(rawConfig);
+      const cfg = spec.sanitizeConfig(rawConfig);
       exceptionSet = new Set(cfg.exceptions);
 
       runToken += 1;
@@ -1135,23 +1142,14 @@
 
       state = {
         status: 'running',
-        message: cfg.dryRun ? 'Dry run started...' : 'Unfollowing accounts...',
-        stats: {
-          unfollowed: 0,
-          skippedExceptions: 0,
-          failed: 0,
-        },
+        message: cfg.dryRun ? spec.dryRunStartMessage : spec.startMessage,
+        stats: { ...spec.initialStats },
         config: cfg,
         logs: [],
       };
-      addLog(
-        'info',
-        cfg.dryRun
-          ? 'Started in Dry Run mode (no accounts will be unfollowed).'
-          : 'Started unfollowing.'
-      );
+      addLog('info', cfg.dryRun ? spec.dryRunLog : spec.startLog);
       if (cfg.exceptions.length > 0) {
-        addLog('info', `Protecting ${cfg.exceptions.length} exception(s).`);
+        addLog('info', spec.exceptionsActiveLog(cfg.exceptions.length));
       }
       emit();
 
@@ -1186,7 +1184,7 @@
       }
       paused = false;
       state.status = 'running';
-      state.message = state.config.dryRun ? 'Resumed dry run...' : 'Resumed unfollowing...';
+      state.message = state.config.dryRun ? spec.dryRunResumeMessage : spec.resumeMessage;
       addLog('info', 'Resumed.');
       emit();
       wakePauseWaiters();
@@ -1214,12 +1212,8 @@
       }
       state = {
         status: 'idle',
-        message: 'Ready on your Following list.',
-        stats: {
-          unfollowed: 0,
-          skippedExceptions: 0,
-          failed: 0,
-        },
+        message: spec.readyMessage,
+        stats: { ...spec.initialStats },
         config: {
           ...state.config,
           exceptions: state.config.exceptions.slice(),
@@ -1245,24 +1239,286 @@
     };
   }
 
+  /**
+   * Creates the sequential Instagram unfollow controller with injectable DOM/timer dependencies.
+   */
+  function createUnfollowController(deps = {}) {
+    return createIGLoopController(deps, {
+      readyMessage: 'Ready on your Following list.',
+      invalidContextError: 'Open your Instagram Following list first.',
+      contextLostMsg: 'Stopped: Following list was closed or page changed.',
+      startMessage: 'Unfollowing accounts...',
+      dryRunStartMessage: 'Dry run started...',
+      startLog: 'Started unfollowing.',
+      dryRunLog: 'Started in Dry Run mode (no accounts will be unfollowed).',
+      exceptionsActiveLog: (n) => `Protecting ${n} exception(s).`,
+      resumeMessage: 'Resumed unfollowing...',
+      dryRunResumeMessage: 'Resumed dry run...',
+      doneMessage: 'Finished! Reload or reopen Following to check if any accounts remain.',
+      initialStats: {
+        unfollowed: 0,
+        skippedExceptions: 0,
+        failed: 0,
+      },
+      defaultConfig: DEFAULT_CONFIG,
+      sanitizeConfig,
+      isValidContext: isFollowingContext,
+      findListDialog: findFollowingDialog,
+      isLimitReached: (stats, cfg) => cfg.maxUnfollows > 0 && stats.unfollowed >= cfg.maxUnfollows,
+      limitReachedMsg: (cfg) => `Reached limit of ${cfg.maxUnfollows} unfollows.`,
+      processNext: async (scope, followingDialog, scrollContainer, ctx) => {
+        const { doc, win, token, cfg, state } = ctx;
+        const candidates = findUnfollowButtons(scope, doc, win);
+        let button = null;
+        for (const candidate of candidates) {
+          if (!ctx.isAlreadyProcessed(candidate, ctx.getKey(candidate, scope))) {
+            button = candidate;
+            break;
+          }
+        }
+        if (!button) return 'none';
+
+        const info = extractUserInfo(button, scope);
+        const row = findUserRow(button, scope);
+        const key = info.handle ? `@${info.handle}` : '';
+        const label = info.handle ? `@${info.handle}` : 'unknown account';
+
+        if (!info.handle && ctx.hasAnyExceptions()) {
+          ctx.markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog(
+            'warn',
+            'Skipped an account whose username could not be verified (protected while exceptions are set).'
+          );
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          return 'processed';
+        }
+
+        if (ctx.hasException(info.handle)) {
+          ctx.markProcessed(button, key);
+          state.stats.skippedExceptions += 1;
+          ctx.addLog('info', `Kept ${label} (exception).`);
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          return 'processed';
+        }
+
+        if (cfg.dryRun) {
+          ctx.markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `[Dry run] Simulated unfollow (${state.stats.unfollowed})...`;
+          ctx.addLog('info', `[Dry run] Would unfollow ${label}.`);
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+          if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+          return 'processed';
+        }
+
+        ctx.scrollTargetIntoView(button);
+        const settleMs = Math.min(100, cfg.scrollWaitMs);
+        if (settleMs > 0) {
+          if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+        }
+
+        if (typeof button.click === 'function') {
+          button.click();
+        }
+
+        const confirmProbe = await ctx.pollUntil(token, 3000, 100, () => {
+          const confirmBtn = findConfirmButton(doc, button, followingDialog, win);
+          if (confirmBtn) return { confirmBtn, alreadyUnfollowed: false };
+          if (isButtonUnfollowed(button, row, info.handle, scope)) {
+            return { confirmBtn: null, alreadyUnfollowed: true };
+          }
+          return null;
+        });
+        if (confirmProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        const outcome = confirmProbe.result || { confirmBtn: null, alreadyUnfollowed: false };
+        if (outcome.confirmBtn) {
+          if (typeof outcome.confirmBtn.click === 'function') {
+            outcome.confirmBtn.click();
+          }
+          await ctx.pollUntil(token, 2000, 100, () =>
+            !findConfirmButton(doc, button, followingDialog, win) ? true : null
+          );
+          if (ctx.isStopped()) return 'aborted';
+
+          ctx.markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
+          ctx.addLog('success', `Unfollowed ${label}.`);
+          ctx.emit();
+        } else if (outcome.alreadyUnfollowed) {
+          ctx.markProcessed(button, key);
+          state.stats.unfollowed += 1;
+          state.message = `Unfollowed ${label} (${state.stats.unfollowed} total).`;
+          ctx.addLog('success', `Unfollowed ${label}.`);
+          ctx.emit();
+        } else {
+          ctx.markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog('warn', `No confirmation dialog appeared for ${label}; skipped.`);
+          ctx.emit();
+        }
+
+        ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+        if (!(await ctx.checkRateLimit(followingDialog))) return 'aborted';
+        if (cfg.maxUnfollows > 0 && state.stats.unfollowed >= cfg.maxUnfollows) {
+          return 'limit';
+        }
+
+        const waitMs = ctx.computeActionDelayMs(cfg);
+        if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+        return 'processed';
+      },
+    });
+  }
+
+  /**
+   * Creates the sequential Instagram follow-back controller for Followers lists.
+   */
+  function createFollowBackController(deps = {}) {
+    return createIGLoopController(deps, {
+      readyMessage: 'Ready on your Followers list.',
+      invalidContextError: 'Open your Instagram Followers list first.',
+      contextLostMsg: 'Stopped: Followers list was closed or page changed.',
+      startMessage: 'Following back accounts...',
+      dryRunStartMessage: 'Dry run started...',
+      startLog: 'Started following back.',
+      dryRunLog: 'Started in Dry Run mode (no accounts will be followed).',
+      exceptionsActiveLog: (n) => `Skipping ${n} exception(s).`,
+      resumeMessage: 'Resumed following back...',
+      dryRunResumeMessage: 'Resumed dry run...',
+      doneMessage: 'Finished! Reload or reopen Followers to check if any accounts remain.',
+      initialStats: {
+        followed: 0,
+        skippedExceptions: 0,
+        failed: 0,
+      },
+      defaultConfig: DEFAULT_FOLLOW_CONFIG,
+      sanitizeConfig: sanitizeFollowConfig,
+      isValidContext: isFollowersContext,
+      findListDialog: findFollowersDialog,
+      isLimitReached: (stats, cfg) => cfg.maxFollows > 0 && stats.followed >= cfg.maxFollows,
+      limitReachedMsg: (cfg) => `Reached limit of ${cfg.maxFollows} follow backs.`,
+      processNext: async (scope, followersDialog, scrollContainer, ctx) => {
+        const { win, token, cfg, state } = ctx;
+        const candidates = findFollowButtons(scope, win);
+        let button = null;
+        for (const candidate of candidates) {
+          if (!ctx.isAlreadyProcessed(candidate, ctx.getKey(candidate, scope))) {
+            button = candidate;
+            break;
+          }
+        }
+        if (!button) return 'none';
+
+        const info = extractUserInfo(button, scope);
+        const row = findUserRow(button, scope);
+        const key = info.handle ? `@${info.handle}` : '';
+        const label = info.handle ? `@${info.handle}` : 'unknown account';
+
+        if (!info.handle && ctx.hasAnyExceptions()) {
+          ctx.markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog(
+            'warn',
+            'Skipped an account whose username could not be verified (exceptions are configured).'
+          );
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          return 'processed';
+        }
+
+        if (ctx.hasException(info.handle)) {
+          ctx.markProcessed(button, key);
+          state.stats.skippedExceptions += 1;
+          ctx.addLog('info', `Skipped ${label} (exception).`);
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          return 'processed';
+        }
+
+        if (cfg.dryRun) {
+          ctx.markProcessed(button, key);
+          state.stats.followed += 1;
+          state.message = `[Dry run] Simulated follow (${state.stats.followed})...`;
+          ctx.addLog('info', `[Dry run] Would follow ${label}.`);
+          ctx.emit();
+          ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+          const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+          if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+          return 'processed';
+        }
+
+        ctx.scrollTargetIntoView(button);
+        const settleMs = Math.min(100, cfg.scrollWaitMs);
+        if (settleMs > 0) {
+          if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+        }
+
+        if (typeof button.click === 'function') {
+          button.click();
+        }
+
+        const followProbe = await ctx.pollUntil(token, 2500, 100, () =>
+          isButtonFollowed(button, row) ? true : null
+        );
+        if (followProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        if (followProbe.result) {
+          ctx.markProcessed(button, key);
+          state.stats.followed += 1;
+          state.message = `Followed ${label} (${state.stats.followed} total).`;
+          ctx.addLog('success', `Followed ${label}.`);
+          ctx.emit();
+        } else {
+          ctx.markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog('warn', `Follow button did not update for ${label}; skipped.`);
+          ctx.emit();
+        }
+
+        ctx.scrollContainerBy(scrollContainer, ctx.getRowAdvanceHeight(row, button, 64));
+        if (!(await ctx.checkRateLimit(followersDialog))) return 'aborted';
+        if (cfg.maxFollows > 0 && state.stats.followed >= cfg.maxFollows) {
+          return 'limit';
+        }
+
+        const waitMs = ctx.computeActionDelayMs(cfg);
+        if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+        return 'processed';
+      },
+    });
+  }
+
   return {
     SELECTORS,
     DEFAULT_CONFIG,
+    DEFAULT_FOLLOW_CONFIG,
     isInstagramHostUrl,
     isFollowingUrl,
     isFollowersUrl,
     isFollowingContext,
+    isFollowersContext,
     parseInstagramUsername,
     parseExceptionList,
     parseExceptions,
     findFollowingDialog,
+    findFollowersDialog,
     findScrollContainer,
     findUserRow,
     findUnfollowButtons,
+    findFollowButtons,
     extractUserInfo,
     detectRateLimit,
     findConfirmButton,
     isButtonUnfollowed,
+    isButtonFollowed,
     createUnfollowController,
+    createFollowBackController,
   };
 });

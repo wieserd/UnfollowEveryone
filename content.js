@@ -21,12 +21,14 @@
     return ACTIVE_STATUSES.has(ctrl.getState().status);
   }
 
-  function resolveActiveMode(unfollowState, deleteState) {
+  function resolveActiveMode(unfollowState, followState, deleteState) {
     if (ACTIVE_STATUSES.has(unfollowState.status)) return 'unfollow';
+    if (ACTIVE_STATUSES.has(followState.status)) return 'follow';
     if (ACTIVE_STATUSES.has(deleteState.status)) return 'delete';
 
     const url = window.location.href;
     if (Engine.isFollowingPage(url)) return 'unfollow';
+    if (Engine.isFollowersPage(url)) return 'follow';
     if (Engine.isProfilePostsPage(url)) return 'delete';
 
     return lastPreferredMode;
@@ -35,16 +37,19 @@
   function buildPayload() {
     const url = window.location.href;
     const unfollowState = unfollowController.getState();
+    const followState = followController.getState();
     const deleteState = deleteController.getState();
-    const activeMode = resolveActiveMode(unfollowState, deleteState);
+    const activeMode = resolveActiveMode(unfollowState, followState, deleteState);
     return {
       platform: 'x',
       activeMode,
       url,
       onFollowingPage: Engine.isFollowingPage(url),
+      onFollowersPage: Engine.isFollowersPage(url),
       onProfilePostsPage: Engine.isProfilePostsPage(url),
       profileHandle: Engine.getProfileHandleFromUrl(url),
       unfollow: unfollowState,
+      follow: followState,
       delete: deleteState,
     };
   }
@@ -181,8 +186,9 @@
 
     function getHudController() {
       if (isControllerActive(deleteController)) return deleteController;
+      if (isControllerActive(followController)) return followController;
       if (isControllerActive(unfollowController)) return unfollowController;
-      return lastPreferredMode === 'delete' ? deleteController : unfollowController;
+      return getControllerForMode(lastPreferredMode);
     }
 
     toggleBtn.addEventListener('click', () => {
@@ -231,6 +237,21 @@
       return `${prefix}Done · ${summary}`;
     }
 
+    if (mode === 'follow') {
+      const count = stats ? stats.followed || 0 : 0;
+      const skipped = stats ? stats.skipped || 0 : 0;
+      const failed = stats ? stats.failed || 0 : 0;
+      const detailParts = [];
+      if (skipped > 0) detailParts.push(`Skipped: ${skipped}`);
+      if (failed > 0) detailParts.push(`Failed: ${failed}`);
+      const detailSuffix = detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : '';
+
+      if (status === 'running') return `${prefix}Followed: ${count}${detailSuffix}`;
+      if (status === 'paused') return `${prefix}Paused · Followed: ${count}${detailSuffix}`;
+      if (status === 'rate_limited') return `Rate Limit Paused · Followed: ${count}${detailSuffix}`;
+      return `${prefix}Done · Followed: ${count}${detailSuffix}`;
+    }
+
     const count = stats ? stats.unfollowed || 0 : 0;
     const skipped = stats ? (stats.skippedWhitelist || 0) + (stats.skippedFollowers || 0) : 0;
     const failed = stats ? stats.failed || 0 : 0;
@@ -249,12 +270,13 @@
     let hudMode = payload.activeMode;
     let modeState = payload[hudMode];
 
-    // If neither is running, prefer showing a recently completed mode if one is 'done'
     if (!ACTIVE_STATUSES.has(modeState.status) && modeState.status !== 'done') {
-      const otherMode = hudMode === 'delete' ? 'unfollow' : 'delete';
-      if (payload[otherMode] && payload[otherMode].status === 'done') {
-        hudMode = otherMode;
-        modeState = payload[otherMode];
+      for (const candidate of ['unfollow', 'follow', 'delete']) {
+        if (payload[candidate] && payload[candidate].status === 'done') {
+          hudMode = candidate;
+          modeState = payload[candidate];
+          break;
+        }
       }
     }
 
@@ -299,6 +321,12 @@
     onStateChange: broadcastState,
   });
 
+  const followController = Engine.createFollowBackController({
+    doc: document,
+    win: window,
+    onStateChange: broadcastState,
+  });
+
   const deleteController = Engine.createDeletePostsController({
     doc: document,
     win: window,
@@ -306,7 +334,18 @@
   });
 
   function getControllerForMode(mode) {
-    return mode === 'delete' ? deleteController : unfollowController;
+    if (mode === 'delete') return deleteController;
+    if (mode === 'follow') return followController;
+    return unfollowController;
+  }
+
+  function hasOtherActiveController(targetMode) {
+    const entries = [
+      ['unfollow', unfollowController],
+      ['follow', followController],
+      ['delete', deleteController],
+    ];
+    return entries.some(([name, ctrl]) => name !== targetMode && isControllerActive(ctrl));
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -315,11 +354,11 @@
     }
 
     const currentPayload = buildPayload();
-    const targetMode = message.mode === 'delete' || message.mode === 'unfollow'
-      ? message.mode
-      : currentPayload.activeMode;
+    const targetMode =
+      message.mode === 'delete' || message.mode === 'follow' || message.mode === 'unfollow'
+        ? message.mode
+        : currentPayload.activeMode;
     const controller = getControllerForMode(targetMode);
-    const otherController = getControllerForMode(targetMode === 'delete' ? 'unfollow' : 'delete');
 
     let result;
     switch (message.type) {
@@ -327,7 +366,7 @@
         result = { ok: true, state: currentPayload };
         break;
       case 'START':
-        if (isControllerActive(otherController)) {
+        if (hasOtherActiveController(targetMode)) {
           result = {
             ok: false,
             error: 'Stop the other task before starting.',

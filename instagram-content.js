@@ -13,19 +13,43 @@
 
   let hudDismissed = false;
   let hudElements = null;
+  let lastPreferredMode = 'unfollow';
 
-  function buildStatePayload(state) {
+  const ACTIVE_STATUSES = new Set(['running', 'paused', 'rate_limited']);
+
+  function isControllerActive(ctrl) {
+    return ACTIVE_STATUSES.has(ctrl.getState().status);
+  }
+
+  function resolveActiveMode(unfollowState, followState) {
+    if (ACTIVE_STATUSES.has(unfollowState.status)) return 'unfollow';
+    if (ACTIVE_STATUSES.has(followState.status)) return 'follow';
+
     const url = window.location.href;
+    if (Engine.isFollowersContext(url, document, window)) return 'follow';
+    if (Engine.isFollowingContext(url, document, window)) return 'unfollow';
+
+    return lastPreferredMode;
+  }
+
+  function buildPayload() {
+    const url = window.location.href;
+    const unfollowState = unfollowController.getState();
+    const followState = followController.getState();
+    const activeMode = resolveActiveMode(unfollowState, followState);
     return {
-      ...state,
       platform: 'instagram',
+      activeMode,
       url,
       onFollowingList: Engine.isFollowingContext(url, document, window),
+      onFollowersList: Engine.isFollowersContext(url, document, window),
+      unfollow: unfollowState,
+      follow: followState,
     };
   }
 
-  function broadcastState(state) {
-    const payload = buildStatePayload(state);
+  function broadcastState() {
+    const payload = buildPayload();
     updateHud(payload);
     try {
       const maybePromise = chrome.runtime.sendMessage({
@@ -154,17 +178,24 @@
     dismissBtn.title = 'Dismiss';
     dismissBtn.textContent = '×';
 
+    function getHudController() {
+      if (isControllerActive(followController)) return followController;
+      if (isControllerActive(unfollowController)) return unfollowController;
+      return lastPreferredMode === 'follow' ? followController : unfollowController;
+    }
+
     toggleBtn.addEventListener('click', () => {
-      const current = controller.getState();
+      const ctrl = getHudController();
+      const current = ctrl.getState();
       if (current.status === 'running') {
-        controller.pause();
+        ctrl.pause();
       } else if (current.status === 'paused' || current.status === 'rate_limited') {
-        controller.resume();
+        ctrl.resume();
       }
     });
 
     stopBtn.addEventListener('click', () => {
-      controller.stop();
+      getHudController().stop();
     });
 
     dismissBtn.addEventListener('click', () => {
@@ -180,10 +211,54 @@
     return hudElements;
   }
 
+  function formatHudLabel(mode, modeState) {
+    const { status, stats, config } = modeState;
+    const prefix = config && config.dryRun ? '[Dry Run] ' : '';
+
+    if (mode === 'follow') {
+      const count = stats ? stats.followed || 0 : 0;
+      const skipped = stats ? stats.skippedExceptions || 0 : 0;
+      const failed = stats ? stats.failed || 0 : 0;
+      const detailParts = [];
+      if (skipped > 0) detailParts.push(`Skipped: ${skipped}`);
+      if (failed > 0) detailParts.push(`Failed: ${failed}`);
+      const detailSuffix = detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : '';
+
+      if (status === 'running') return `${prefix}Followed: ${count}${detailSuffix}`;
+      if (status === 'paused') return `${prefix}Paused · Followed: ${count}${detailSuffix}`;
+      if (status === 'rate_limited') return `Rate Limit Paused · Followed: ${count}${detailSuffix}`;
+      return `${prefix}Done · Followed: ${count}${detailSuffix}`;
+    }
+
+    const count = stats ? stats.unfollowed || 0 : 0;
+    const protectedCount = stats ? stats.skippedExceptions || 0 : 0;
+    const failed = stats ? stats.failed || 0 : 0;
+    const detailParts = [];
+    if (protectedCount > 0) detailParts.push(`Protected: ${protectedCount}`);
+    if (failed > 0) detailParts.push(`Failed: ${failed}`);
+    const detailSuffix = detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : '';
+
+    if (status === 'running') return `${prefix}Unfollowed: ${count}${detailSuffix}`;
+    if (status === 'paused') return `${prefix}Paused · Unfollowed: ${count}${detailSuffix}`;
+    if (status === 'rate_limited') return `Rate Limit Paused · Unfollowed: ${count}${detailSuffix}`;
+    return `${prefix}Done · Unfollowed: ${count}${detailSuffix}`;
+  }
+
   function updateHud(payload) {
-    const { status, stats, config } = payload;
-    const activeStatuses = status === 'running' || status === 'paused' || status === 'rate_limited';
-    const shouldShow = activeStatuses || (status === 'done' && !hudDismissed);
+    let hudMode = payload.activeMode;
+    let modeState = payload[hudMode];
+
+    if (!ACTIVE_STATUSES.has(modeState.status) && modeState.status !== 'done') {
+      const otherMode = hudMode === 'follow' ? 'unfollow' : 'follow';
+      if (payload[otherMode] && payload[otherMode].status === 'done') {
+        hudMode = otherMode;
+        modeState = payload[otherMode];
+      }
+    }
+
+    const { status } = modeState;
+    const isActive = ACTIVE_STATUSES.has(status);
+    const shouldShow = isActive || (status === 'done' && !hudDismissed);
 
     if (!shouldShow) {
       if (hudElements) {
@@ -197,112 +272,136 @@
 
     els.pill.classList.add('visible');
     els.dot.className = `dot ${status}`;
-
-    const count = stats ? stats.unfollowed || 0 : 0;
-    const protectedCount = stats ? stats.skippedExceptions || 0 : 0;
-    const failed = stats ? stats.failed || 0 : 0;
-    const prefix = config && config.dryRun ? '[Dry Run] ' : '';
-
-    const detailParts = [];
-    if (protectedCount > 0) detailParts.push(`Protected: ${protectedCount}`);
-    if (failed > 0) detailParts.push(`Failed: ${failed}`);
-    const detailSuffix = detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : '';
+    els.label.textContent = formatHudLabel(hudMode, modeState);
 
     if (status === 'running') {
-      els.label.textContent = `${prefix}Unfollowed: ${count}${detailSuffix}`;
       els.toggleBtn.textContent = 'Pause';
       els.toggleBtn.style.display = 'inline-block';
       els.stopBtn.style.display = 'inline-block';
       els.dismissBtn.style.display = 'none';
-    } else if (status === 'paused') {
-      els.label.textContent = `${prefix}Paused · Unfollowed: ${count}${detailSuffix}`;
-      els.toggleBtn.textContent = 'Resume';
-      els.toggleBtn.style.display = 'inline-block';
-      els.stopBtn.style.display = 'inline-block';
-      els.dismissBtn.style.display = 'none';
-    } else if (status === 'rate_limited') {
-      els.label.textContent = `Rate Limit Paused · Unfollowed: ${count}${detailSuffix}`;
+    } else if (status === 'paused' || status === 'rate_limited') {
       els.toggleBtn.textContent = 'Resume';
       els.toggleBtn.style.display = 'inline-block';
       els.stopBtn.style.display = 'inline-block';
       els.dismissBtn.style.display = 'none';
     } else if (status === 'done') {
-      els.label.textContent = `${prefix}Done · Unfollowed: ${count}${detailSuffix}`;
       els.toggleBtn.style.display = 'none';
       els.stopBtn.style.display = 'none';
       els.dismissBtn.style.display = 'inline-block';
     }
   }
 
-  function tryOpenFollowingOnPage() {
-    if (Engine.isFollowingContext(window.location.href, document, window)) {
+  function tryOpenListOnPage(kind) {
+    const isFollowers = kind === 'followers';
+    if (isFollowers && Engine.isFollowersContext(window.location.href, document, window)) {
+      return { ok: true, alreadyOpen: true };
+    }
+    if (!isFollowers && Engine.isFollowingContext(window.location.href, document, window)) {
       return { ok: true, alreadyOpen: true };
     }
 
-    const followingLinks = document.querySelectorAll('a[href*="/following"]');
-    for (const link of followingLinks) {
+    const selector = isFollowers ? 'a[href*="/followers"]' : 'a[href*="/following"]';
+    const pathPattern = isFollowers
+      ? /^\/[A-Za-z0-9._]{1,30}\/followers\/?$/
+      : /^\/[A-Za-z0-9._]{1,30}\/following\/?$/;
+
+    const links = document.querySelectorAll(selector);
+    for (const link of links) {
       const href = link.getAttribute('href') || '';
       const pathOnly = href.split(/[?#]/)[0];
-      if (/^\/[A-Za-z0-9._]{1,30}\/following\/?$/.test(pathOnly)) {
+      if (pathPattern.test(pathOnly)) {
         const style = window.getComputedStyle(link);
         if (style && style.display !== 'none' && style.visibility !== 'hidden') {
           link.click();
-          return { ok: true, clicked: 'following' };
+          return { ok: true, clicked: kind };
         }
       }
     }
 
     return {
       ok: false,
-      message: 'Open your Instagram profile page and click "Following" to open the Following list.',
+      message: isFollowers
+        ? 'Open your Instagram profile page and click "Followers" to open the Followers list.'
+        : 'Open your Instagram profile page and click "Following" to open the Following list.',
     };
   }
 
-  const controller = Engine.createUnfollowController({
+  const unfollowController = Engine.createUnfollowController({
     doc: document,
     win: window,
     onStateChange: broadcastState,
   });
+
+  const followController = Engine.createFollowBackController({
+    doc: document,
+    win: window,
+    onStateChange: broadcastState,
+  });
+
+  function getControllerForMode(mode) {
+    return mode === 'follow' ? followController : unfollowController;
+  }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== 'string') {
       return false;
     }
 
+    const currentPayload = buildPayload();
+    const targetMode = message.mode === 'follow' || message.mode === 'unfollow'
+      ? message.mode
+      : currentPayload.activeMode;
+    const controller = getControllerForMode(targetMode);
+    const otherController = getControllerForMode(targetMode === 'follow' ? 'unfollow' : 'follow');
+
     let result;
     switch (message.type) {
       case 'GET_STATE':
-        result = { ok: true, state: buildStatePayload(controller.getState()) };
+        result = { ok: true, state: currentPayload };
         break;
       case 'START':
+        if (isControllerActive(otherController)) {
+          result = {
+            ok: false,
+            error: 'Stop the other Instagram task before starting.',
+            state: buildPayload(),
+          };
+          break;
+        }
         hudDismissed = false;
+        lastPreferredMode = targetMode;
         result = controller.start(message.config);
-        result = { ...result, state: buildStatePayload(result.state) };
+        result = { ok: result.ok, error: result.error, state: buildPayload() };
         break;
       case 'PAUSE':
         result = controller.pause();
-        result = { ...result, state: buildStatePayload(result.state) };
+        result = { ok: result.ok, error: result.error, state: buildPayload() };
         break;
       case 'RESUME':
         result = controller.resume();
-        result = { ...result, state: buildStatePayload(result.state) };
+        result = { ok: result.ok, error: result.error, state: buildPayload() };
         break;
       case 'STOP':
         result = controller.stop();
-        result = { ...result, state: buildStatePayload(result.state) };
+        result = { ok: result.ok, error: result.error, state: buildPayload() };
         break;
       case 'RESET':
         hudDismissed = false;
         result = controller.reset();
-        result = { ...result, state: buildStatePayload(result.state) };
+        result = { ok: result.ok, error: result.error, state: buildPayload() };
         break;
       case 'UPDATE_EXCEPTIONS':
-        result = controller.updateExceptions(message.exceptions);
-        result = { ...result, state: buildStatePayload(result.state) };
+        unfollowController.updateExceptions(message.exceptions);
+        followController.updateExceptions(message.exceptions);
+        result = { ok: true, state: buildPayload() };
         break;
       case 'OPEN_FOLLOWING':
-        result = tryOpenFollowingOnPage();
-        result = { ...result, state: buildStatePayload(controller.getState()) };
+        result = tryOpenListOnPage('following');
+        result = { ...result, state: buildPayload() };
+        break;
+      case 'OPEN_FOLLOWERS':
+        result = tryOpenListOnPage('followers');
+        result = { ...result, state: buildPayload() };
         break;
       default:
         return false;

@@ -4,21 +4,38 @@ function extractModeSummary(payload) {
   if (!payload || typeof payload !== 'object') return null;
 
   if (payload.platform === 'instagram') {
-    const stats = payload.stats || {};
+    const mode = payload.activeMode === 'follow' ? 'follow' : 'unfollow';
+    const modeState = payload[mode] || (mode === 'unfollow' ? payload : null);
+    if (!modeState) return null;
+    const stats = modeState.stats || {};
+    if (mode === 'follow') {
+      const followed = typeof stats.followed === 'number' ? stats.followed : 0;
+      const skipped = typeof stats.skippedExceptions === 'number' ? stats.skippedExceptions : 0;
+      const failed = typeof stats.failed === 'number' ? stats.failed : 0;
+      return {
+        mode: 'instagram_follow',
+        runningColor: '#e1306c',
+        status: modeState.status,
+        count: followed,
+        title: `UnfollowEveryone (Instagram Follow Back · ${modeState.status}) — Followed: ${followed} · Skipped: ${skipped} · Failed: ${failed}`,
+      };
+    }
     const count = typeof stats.unfollowed === 'number' ? stats.unfollowed : 0;
     const protectedCount = typeof stats.skippedExceptions === 'number' ? stats.skippedExceptions : 0;
     const failed = typeof stats.failed === 'number' ? stats.failed : 0;
     return {
       mode: 'instagram',
       runningColor: '#e1306c',
-      status: payload.status,
+      status: modeState.status,
       count,
-      title: `UnfollowEveryone (Instagram · ${payload.status}) — Unfollowed: ${count} · Protected: ${protectedCount} · Failed: ${failed}`,
+      title: `UnfollowEveryone (Instagram · ${modeState.status}) — Unfollowed: ${count} · Protected: ${protectedCount} · Failed: ${failed}`,
     };
   }
 
-  if (payload.unfollow || payload.delete) {
-    const mode = payload.activeMode === 'delete' ? 'delete' : 'unfollow';
+  if (payload.unfollow || payload.follow || payload.delete) {
+    let mode = 'unfollow';
+    if (payload.activeMode === 'delete') mode = 'delete';
+    else if (payload.activeMode === 'follow') mode = 'follow';
     const modeState = payload[mode];
     if (!modeState) return null;
     const stats = modeState.stats || {};
@@ -34,6 +51,18 @@ function extractModeSummary(payload) {
         status: modeState.status,
         count: total,
         title: `UnfollowEveryone (X Delete · ${modeState.status}) — Deleted: ${deleted} · Reposts: ${reposts} · Skipped: ${skipped} · Failed: ${failed}`,
+      };
+    }
+    if (mode === 'follow') {
+      const followed = typeof stats.followed === 'number' ? stats.followed : 0;
+      const skipped = typeof stats.skipped || 0 ? stats.skipped : 0;
+      const failed = typeof stats.failed === 'number' ? stats.failed : 0;
+      return {
+        mode,
+        runningColor: '#1d9bf0',
+        status: modeState.status,
+        count: followed,
+        title: `UnfollowEveryone (X Follow Back · ${modeState.status}) — Followed: ${followed} · Skipped: ${skipped} · Failed: ${failed}`,
       };
     }
     const unfollowed = typeof stats.unfollowed === 'number' ? stats.unfollowed : 0;

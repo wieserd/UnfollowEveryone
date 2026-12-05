@@ -19,15 +19,33 @@
       <span id="statusBadge" class="badge idle">Idle</span>
     </header>
 
-    <nav class="tabs" role="tablist" aria-label="Mode">
-      <button id="tabUnfollow" type="button" class="tab-btn active" role="tab" aria-selected="true">
-        X Unfollow
+    <nav class="tabs platform-tabs" role="tablist" aria-label="Platform">
+      <button id="tabPlatformX" type="button" class="tab-btn active" role="tab" aria-selected="true">
+        X / Twitter
       </button>
-      <button id="tabDelete" type="button" class="tab-btn" role="tab" aria-selected="false">
-        X Delete
-      </button>
-      <button id="tabInstagram" type="button" class="tab-btn" role="tab" aria-selected="false">
+      <button id="tabPlatformInstagram" type="button" class="tab-btn" role="tab" aria-selected="false">
         Instagram
+      </button>
+    </nav>
+
+    <nav id="xSubTabs" class="sub-tabs three-col" role="tablist" aria-label="X / Twitter Mode">
+      <button id="tabUnfollow" type="button" class="sub-tab-btn active" role="tab" aria-selected="true">
+        Unfollow
+      </button>
+      <button id="tabFollow" type="button" class="sub-tab-btn" role="tab" aria-selected="false">
+        Follow Back
+      </button>
+      <button id="tabDelete" type="button" class="sub-tab-btn" role="tab" aria-selected="false">
+        Delete
+      </button>
+    </nav>
+
+    <nav id="igSubTabs" class="sub-tabs two-col hidden" role="tablist" aria-label="Instagram Mode">
+      <button id="tabIgUnfollow" type="button" class="sub-tab-btn active" role="tab" aria-selected="true">
+        Unfollow
+      </button>
+      <button id="tabIgFollow" type="button" class="sub-tab-btn" role="tab" aria-selected="false">
+        Follow Back
       </button>
     </nav>
 
@@ -89,7 +107,7 @@
       </div>
 
       <label class="checkbox-row">
-        <input id="skipFollowersInput" type="checkbox" />
+        <input id="skipFollowersInput" type="checkbox" checked />
         <span>Skip accounts that follow you back</span>
       </label>
 
@@ -101,6 +119,31 @@
       <label class="field">
         <span>Whitelist handles to keep</span>
         <textarea id="whitelistInput" rows="2" placeholder="@friend1, @friend2"></textarea>
+      </label>
+    </section>
+
+    <section id="followSettingsCard" class="card settings-card hidden">
+      <h2>X Follow Back Settings</h2>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Delay (seconds)</span>
+          <input id="followDelayInput" type="number" min="0.5" max="15" step="0.5" value="1.5" />
+        </label>
+        <label class="field">
+          <span>Max follows (0 = all)</span>
+          <input id="followMaxInput" type="number" min="0" step="1" value="0" placeholder="0" />
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="followDryRunInput" type="checkbox" />
+        <span>Dry Run (simulate without following)</span>
+      </label>
+
+      <label class="field">
+        <span>Exclude handles (skip following)</span>
+        <textarea id="followExcludeInput" rows="2" placeholder="@bot1, @spam2"></textarea>
       </label>
     </section>
 
@@ -137,7 +180,7 @@
     <section id="igExceptionsCard" class="card exceptions-card hidden">
       <div class="section-header">
         <div class="section-title-group">
-          <h2>Exceptions (Do Not Unfollow)</h2>
+          <h2 id="igExceptionsTitle">Exceptions (Do Not Unfollow)</h2>
           <span id="igExceptionsCount" class="count-pill">0</span>
         </div>
         <button id="igClearExceptionsBtn" type="button" class="link-btn hidden">Clear all</button>
@@ -162,7 +205,7 @@
     </section>
 
     <section id="igSettingsCard" class="card settings-card hidden">
-      <h2>Instagram Settings</h2>
+      <h2>Instagram Unfollow Settings</h2>
 
       <div class="field-row">
         <label class="field">
@@ -182,6 +225,30 @@
 
       <p class="safety-note">
         Tip: Instagram enforces strict action limits. Keep delay at 3s+ or use a max unfollow cap per session.
+      </p>
+    </section>
+
+    <section id="igFollowSettingsCard" class="card settings-card hidden">
+      <h2>Instagram Follow Back Settings</h2>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Delay (seconds)</span>
+          <input id="igFollowDelayInput" type="number" min="1" max="30" step="0.5" value="3.0" />
+        </label>
+        <label class="field">
+          <span>Max follows (0 = all)</span>
+          <input id="igFollowMaxInput" type="number" min="0" step="1" value="0" placeholder="0" />
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="igFollowDryRunInput" type="checkbox" />
+        <span>Dry Run (simulate without following)</span>
+      </label>
+
+      <p class="safety-note">
+        Tip: Instagram limits rapid follows. Keep delay at 3s+ or set a session cap.
       </p>
     </section>
 

@@ -6,12 +6,14 @@ const engine = require('../engine.js');
 const {
   SELECTORS,
   isFollowingPage,
+  isFollowersPage,
   isProfilePostsPage,
   getProfileHandleFromUrl,
   parseWhitelist,
   extractUserInfo,
   detectRateLimit,
   createUnfollowController,
+  createFollowBackController,
   createDeletePostsController,
 } = engine;
 
@@ -1312,4 +1314,267 @@ test('delete posts supports dryRun, excludeKeywords, maxDeletes, pause/resume/st
     assert.equal(ctrlB.getState().status, 'stopped');
   }
   assert.equal(spinnerChecks, 2);
+});
+
+// --- Tailwind Follower Protection & X Follow Back Tests ---
+
+test('skips Tailwind "Follows you" and "Folgt dir" badges without userFollowIndicator when skipFollowers defaults to true', async () => {
+  let activeConfirm = null;
+  const unfollowedHandles = [];
+
+  function makeTailwindUser(handle, badgeText) {
+    let label = 'Following';
+    const badgeNodes = badgeText ? [{ textContent: badgeText }] : [];
+    const row = {
+      tagName: 'DIV',
+      get textContent() {
+        return `@${handle} ${badgeText || ''} ${label}`;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'a[href^="/"]') return [{ getAttribute: () => `/${handle}` }];
+        if (sel === 'button, [role="button"]') return [btn];
+        if (sel === 'span, div, p') return badgeNodes;
+        return [];
+      },
+      querySelector() {
+        return null; // NO [data-testid="userFollowIndicator"]
+      },
+      parentElement: null,
+    };
+
+    const btn = {
+      isConnected: true,
+      tagName: 'BUTTON',
+      parentElement: row,
+      get textContent() {
+        return label;
+      },
+      getAttribute() {
+        return null;
+      },
+      closest(sel) {
+        return sel === 'button, [role="button"]' ? btn : null;
+      },
+      scrollIntoView() {},
+      click() {
+        activeConfirm = {
+          isConnected: true,
+          tagName: 'BUTTON',
+          textContent: 'Unfollow',
+          getAttribute: () => null,
+          closest: () => null,
+          click() {
+            activeConfirm = null;
+            unfollowedHandles.push(handle);
+            label = 'Follow';
+          },
+        };
+      },
+    };
+    return btn;
+  }
+
+  // Run 1: default skipFollowers (omitted -> defaults to true)
+  const btns1 = [
+    makeTailwindUser('mutual_en', 'Follows you'),
+    makeTailwindUser('mutual_de', 'Folgt dir'),
+    makeTailwindUser('non_mutual', ''),
+  ];
+
+  const main1 = {
+    querySelectorAll: (s) => (s === 'button, [role="button"]' ? btns1.slice() : []),
+    querySelector: () => null,
+  };
+  const doc1 = {
+    body: { scrollHeight: 1500 },
+    querySelector: (s) => (s === SELECTORS.main ? main1 : null),
+    querySelectorAll: (s) =>
+      s && s.includes(SELECTORS.layers) ? (activeConfirm ? [activeConfirm] : []) : [],
+  };
+  const win1 = {
+    location: { href: 'https://x.com/alice/following' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const ctrl1 = createUnfollowController({
+    doc: doc1,
+    win: win1,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrl1.start({ delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrl1.getState().status === 'done');
+
+  assert.equal(ctrl1.getState().stats.skippedFollowers, 2);
+  assert.equal(ctrl1.getState().stats.unfollowed, 1);
+  assert.deepEqual(unfollowedHandles, ['non_mutual']);
+
+  // Run 2: explicit skipFollowers: false unfollows all
+  unfollowedHandles.length = 0;
+  const btns2 = [makeTailwindUser('mutual_en', 'Follows you'), makeTailwindUser('non_mutual', '')];
+  const main2 = {
+    querySelectorAll: (s) => (s === 'button, [role="button"]' ? btns2.slice() : []),
+    querySelector: () => null,
+  };
+  const doc2 = {
+    body: { scrollHeight: 1500 },
+    querySelector: (s) => (s === SELECTORS.main ? main2 : null),
+    querySelectorAll: (s) =>
+      s && s.includes(SELECTORS.layers) ? (activeConfirm ? [activeConfirm] : []) : [],
+  };
+
+  const ctrl2 = createUnfollowController({
+    doc: doc2,
+    win: win1,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrl2.start({ skipFollowers: false, delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrl2.getState().status === 'done');
+
+  assert.equal(ctrl2.getState().stats.skippedFollowers, 0);
+  assert.equal(ctrl2.getState().stats.unfollowed, 2);
+  assert.deepEqual(unfollowedHandles, ['mutual_en', 'non_mutual']);
+});
+
+test('isFollowersPage and X createFollowBackController support classic and Tailwind buttons, exclusions, dryRun, and maxFollows', async () => {
+  assert.equal(isFollowersPage('https://x.com/alice/followers'), true);
+  assert.equal(isFollowersPage('https://twitter.com/alice/verified_followers/'), true);
+  assert.equal(isFollowersPage('https://x.com/alice/followers_you_follow'), true);
+  assert.equal(isFollowersPage('https://x.com/alice/following'), false);
+  assert.equal(isFollowersPage('https://x.com/home'), false);
+
+  const followedHandles = [];
+
+  // Classic data-testid="-follow" button -> flips to -unfollow
+  let classicTestId = '10-follow';
+  const classicCell = {
+    textContent: '@classicfollower',
+    querySelectorAll: (s) => (s === 'a[href^="/"]' ? [{ getAttribute: () => '/classicfollower' }] : []),
+    querySelector: () => null,
+  };
+  const classicBtn = {
+    isConnected: true,
+    get textContent() {
+      return classicTestId.endsWith('-follow') ? 'Follow back' : 'Following';
+    },
+    getAttribute(attr) {
+      return attr === 'data-testid' ? classicTestId : null;
+    },
+    closest(sel) {
+      if (sel === SELECTORS.userCell) return classicCell;
+      if (sel === 'button, [role="button"]') return classicBtn;
+      return null;
+    },
+    scrollIntoView() {},
+    click() {
+      classicTestId = '10-unfollow';
+      followedHandles.push('classicfollower');
+    },
+  };
+
+  // Tailwind "Follow back" button without data-testid -> transitions to "Pending"
+  function makeTailwindFollower(handle, nextStateText) {
+    let label = 'Follow back';
+    const row = {
+      tagName: 'DIV',
+      get textContent() {
+        return `@${handle} ${label}`;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'a[href^="/"]') return [{ getAttribute: () => `/${handle}` }];
+        if (sel === 'button, [role="button"]') return [btn];
+        return [];
+      },
+      querySelector: () => null,
+      parentElement: null,
+    };
+    const btn = {
+      isConnected: true,
+      tagName: 'BUTTON',
+      parentElement: row,
+      get textContent() {
+        return label;
+      },
+      getAttribute: () => null,
+      closest(sel) {
+        return sel === 'button, [role="button"]' ? btn : null;
+      },
+      scrollIntoView() {},
+      click() {
+        label = nextStateText;
+        followedHandles.push(handle);
+      },
+    };
+    return btn;
+  }
+
+  const excludedBtn = makeTailwindFollower('spambot', 'Following');
+  const pendingBtn = makeTailwindFollower('privateacct', 'Pending');
+  const extraBtn = makeTailwindFollower('extrauser', 'Following');
+  const allButtons = [classicBtn, excludedBtn, pendingBtn, extraBtn];
+
+  const doc = {
+    body: { scrollHeight: 1500 },
+    querySelector: (s) => (s === SELECTORS.primaryColumn ? doc : null),
+    querySelectorAll(s) {
+      if (s === SELECTORS.followButton) {
+        return allButtons.filter((b) => (b.getAttribute('data-testid') || '').endsWith('-follow'));
+      }
+      if (s === 'button, [role="button"]') return allButtons.slice();
+      return [];
+    },
+  };
+  const win = {
+    location: { href: 'https://x.com/alice/followers' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  const controller = createFollowBackController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({
+    excludeHandles: '@spambot',
+    maxFollows: 2,
+    delaySeconds: 0,
+    retryLimit: 1,
+    enableJitter: false,
+    scrollWaitMs: 0,
+  });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(st.stats.skipped, 1);
+  assert.equal(st.stats.followed, 2);
+  assert.equal(st.stats.failed, 0);
+  assert.deepEqual(followedHandles, ['classicfollower', 'privateacct']);
+
+  // Dry run check
+  const dryBtn = makeTailwindFollower('dryuser', 'Following');
+  const docDry = {
+    body: { scrollHeight: 1000 },
+    querySelector: (s) => (s === SELECTORS.primaryColumn ? docDry : null),
+    querySelectorAll: (s) => (s === 'button, [role="button"]' ? [dryBtn] : []),
+  };
+  const dryClicksBefore = followedHandles.length;
+  const ctrlDry = createFollowBackController({
+    doc: docDry,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+  ctrlDry.start({ dryRun: true, delaySeconds: 0, retryLimit: 1, enableJitter: false, scrollWaitMs: 0 });
+  await waitUntil(() => ctrlDry.getState().status === 'done');
+  assert.equal(ctrlDry.getState().stats.followed, 1);
+  assert.equal(followedHandles.length, dryClicksBefore);
 });

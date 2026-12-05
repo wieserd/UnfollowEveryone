@@ -9,9 +9,16 @@
   const DEFAULT_X_UNFOLLOW_SETTINGS = {
     delaySeconds: 1.5,
     maxUnfollows: 0,
-    skipFollowers: false,
+    skipFollowers: true,
     dryRun: false,
     whitelist: '',
+  };
+
+  const DEFAULT_X_FOLLOW_SETTINGS = {
+    delaySeconds: 1.5,
+    maxFollows: 0,
+    dryRun: false,
+    excludeHandles: '',
   };
 
   const DEFAULT_X_DELETE_SETTINGS = {
@@ -22,20 +29,32 @@
     excludeKeywords: '',
   };
 
-  const DEFAULT_IG_SETTINGS = {
+  const DEFAULT_IG_UNFOLLOW_SETTINGS = {
     delaySeconds: 3.0,
     maxUnfollows: 0,
     dryRun: false,
     exceptions: [],
   };
 
+  const DEFAULT_IG_FOLLOW_SETTINGS = {
+    delaySeconds: 3.0,
+    maxFollows: 0,
+    dryRun: false,
+  };
+
   const els = {
     appRoot: document.getElementById('appRoot'),
     headerSubtitle: document.getElementById('headerSubtitle'),
     statusBadge: document.getElementById('statusBadge'),
+    tabPlatformX: document.getElementById('tabPlatformX'),
+    tabPlatformInstagram: document.getElementById('tabPlatformInstagram'),
+    xSubTabs: document.getElementById('xSubTabs'),
+    igSubTabs: document.getElementById('igSubTabs'),
     tabUnfollow: document.getElementById('tabUnfollow'),
+    tabFollow: document.getElementById('tabFollow'),
     tabDelete: document.getElementById('tabDelete'),
-    tabInstagram: document.getElementById('tabInstagram'),
+    tabIgUnfollow: document.getElementById('tabIgUnfollow'),
+    tabIgFollow: document.getElementById('tabIgFollow'),
     contextBanner: document.getElementById('contextBanner'),
     contextMessage: document.getElementById('contextMessage'),
     openTargetBtn: document.getElementById('openTargetBtn'),
@@ -60,6 +79,11 @@
     skipFollowersInput: document.getElementById('skipFollowersInput'),
     dryRunInput: document.getElementById('dryRunInput'),
     whitelistInput: document.getElementById('whitelistInput'),
+    followSettingsCard: document.getElementById('followSettingsCard'),
+    followDelayInput: document.getElementById('followDelayInput'),
+    followMaxInput: document.getElementById('followMaxInput'),
+    followDryRunInput: document.getElementById('followDryRunInput'),
+    followExcludeInput: document.getElementById('followExcludeInput'),
     deleteSettingsCard: document.getElementById('deleteSettingsCard'),
     delDelayInput: document.getElementById('delDelayInput'),
     delMaxDeletesInput: document.getElementById('delMaxDeletesInput'),
@@ -67,6 +91,7 @@
     delDryRunInput: document.getElementById('delDryRunInput'),
     delKeywordsInput: document.getElementById('delKeywordsInput'),
     igExceptionsCard: document.getElementById('igExceptionsCard'),
+    igExceptionsTitle: document.getElementById('igExceptionsTitle'),
     igExceptionsCount: document.getElementById('igExceptionsCount'),
     igClearExceptionsBtn: document.getElementById('igClearExceptionsBtn'),
     igExceptionInput: document.getElementById('igExceptionInput'),
@@ -77,13 +102,19 @@
     igDelayInput: document.getElementById('igDelayInput'),
     igMaxUnfollowsInput: document.getElementById('igMaxUnfollowsInput'),
     igDryRunInput: document.getElementById('igDryRunInput'),
+    igFollowSettingsCard: document.getElementById('igFollowSettingsCard'),
+    igFollowDelayInput: document.getElementById('igFollowDelayInput'),
+    igFollowMaxInput: document.getElementById('igFollowMaxInput'),
+    igFollowDryRunInput: document.getElementById('igFollowDryRunInput'),
     clearLogBtn: document.getElementById('clearLogBtn'),
     logList: document.getElementById('logList'),
   };
 
   let activeTabId = null;
   let currentTabPlatform = null; // 'x' | 'instagram' | null
-  let selectedMode = 'unfollow'; // 'unfollow' | 'delete' | 'instagram'
+  let selectedPlatform = 'x'; // 'x' | 'instagram'
+  let selectedXMode = 'unfollow'; // 'unfollow' | 'follow' | 'delete'
+  let selectedIgMode = 'unfollow'; // 'unfollow' | 'follow'
   let userPickedTab = false;
   let lastXPayload = null;
   let lastIgPayload = null;
@@ -152,6 +183,7 @@
 
   function readXSettingsFromForm() {
     const maxUnfollows = parseInt(els.maxUnfollowsInput.value, 10);
+    const maxFollows = parseInt(els.followMaxInput.value, 10);
     const maxDeletes = parseInt(els.delMaxDeletesInput.value, 10);
     return {
       unfollow: {
@@ -160,6 +192,12 @@
         skipFollowers: Boolean(els.skipFollowersInput.checked),
         dryRun: Boolean(els.dryRunInput.checked),
         whitelist: els.whitelistInput.value || '',
+      },
+      follow: {
+        delaySeconds: clampNumber(els.followDelayInput.value, 0.5, 15, DEFAULT_X_FOLLOW_SETTINGS.delaySeconds),
+        maxFollows: Number.isFinite(maxFollows) && maxFollows > 0 ? maxFollows : 0,
+        dryRun: Boolean(els.followDryRunInput.checked),
+        excludeHandles: els.followExcludeInput.value || '',
       },
       delete: {
         delaySeconds: clampNumber(els.delDelayInput.value, 0.5, 15, DEFAULT_X_DELETE_SETTINGS.delaySeconds),
@@ -173,17 +211,28 @@
 
   function readIgSettingsFromForm() {
     const maxUnfollows = parseInt(els.igMaxUnfollowsInput.value, 10);
+    const maxFollows = parseInt(els.igFollowMaxInput.value, 10);
     return {
-      delaySeconds: clampNumber(els.igDelayInput.value, 1, 30, DEFAULT_IG_SETTINGS.delaySeconds),
-      maxUnfollows: Number.isFinite(maxUnfollows) && maxUnfollows > 0 ? maxUnfollows : 0,
-      dryRun: Boolean(els.igDryRunInput.checked),
       exceptions: igExceptions.slice(),
+      unfollow: {
+        delaySeconds: clampNumber(els.igDelayInput.value, 1, 30, DEFAULT_IG_UNFOLLOW_SETTINGS.delaySeconds),
+        maxUnfollows: Number.isFinite(maxUnfollows) && maxUnfollows > 0 ? maxUnfollows : 0,
+        dryRun: Boolean(els.igDryRunInput.checked),
+        exceptions: igExceptions.slice(),
+      },
+      follow: {
+        delaySeconds: clampNumber(els.igFollowDelayInput.value, 1, 30, DEFAULT_IG_FOLLOW_SETTINGS.delaySeconds),
+        maxFollows: Number.isFinite(maxFollows) && maxFollows > 0 ? maxFollows : 0,
+        dryRun: Boolean(els.igFollowDryRunInput.checked),
+        exceptions: igExceptions.slice(),
+      },
     };
   }
 
   function applyXSettingsToForm(raw) {
-    const isNested = raw && (raw.unfollow || raw.delete);
+    const isNested = raw && (raw.unfollow || raw.follow || raw.delete);
     const unfollow = { ...DEFAULT_X_UNFOLLOW_SETTINGS, ...(isNested ? raw.unfollow : raw || {}) };
+    const follow = { ...DEFAULT_X_FOLLOW_SETTINGS, ...(isNested && raw.follow ? raw.follow : {}) };
     const del = { ...DEFAULT_X_DELETE_SETTINGS, ...(isNested && raw.delete ? raw.delete : {}) };
 
     els.delayInput.value = String(unfollow.delaySeconds);
@@ -191,6 +240,11 @@
     els.skipFollowersInput.checked = Boolean(unfollow.skipFollowers);
     els.dryRunInput.checked = Boolean(unfollow.dryRun);
     els.whitelistInput.value = unfollow.whitelist || '';
+
+    els.followDelayInput.value = String(follow.delaySeconds);
+    els.followMaxInput.value = String(follow.maxFollows);
+    els.followDryRunInput.checked = Boolean(follow.dryRun);
+    els.followExcludeInput.value = follow.excludeHandles || '';
 
     els.delDelayInput.value = String(del.delaySeconds);
     els.delMaxDeletesInput.value = String(del.maxDeletes);
@@ -200,11 +254,20 @@
   }
 
   function applyIgSettingsToForm(raw) {
-    const merged = { ...DEFAULT_IG_SETTINGS, ...(raw || {}) };
-    els.igDelayInput.value = String(merged.delaySeconds);
-    els.igMaxUnfollowsInput.value = String(merged.maxUnfollows);
-    els.igDryRunInput.checked = Boolean(merged.dryRun);
-    igExceptions = normalizeIgExceptions(merged.exceptions);
+    const isNested = raw && (raw.unfollow || raw.follow);
+    const unfollow = { ...DEFAULT_IG_UNFOLLOW_SETTINGS, ...(isNested ? raw.unfollow : raw || {}) };
+    const follow = { ...DEFAULT_IG_FOLLOW_SETTINGS, ...(isNested && raw.follow ? raw.follow : {}) };
+    const sharedExceptions = raw && Array.isArray(raw.exceptions) ? raw.exceptions : unfollow.exceptions;
+
+    els.igDelayInput.value = String(unfollow.delaySeconds);
+    els.igMaxUnfollowsInput.value = String(unfollow.maxUnfollows);
+    els.igDryRunInput.checked = Boolean(unfollow.dryRun);
+
+    els.igFollowDelayInput.value = String(follow.delaySeconds);
+    els.igFollowMaxInput.value = String(follow.maxFollows);
+    els.igFollowDryRunInput.checked = Boolean(follow.dryRun);
+
+    igExceptions = normalizeIgExceptions(sharedExceptions);
     renderIgExceptions();
   }
 
@@ -301,7 +364,7 @@
       });
       if (response && response.state) {
         lastIgPayload = response.state;
-        if (selectedMode === 'instagram') renderActiveMode();
+        if (selectedPlatform === 'instagram') renderActiveMode();
       }
     }
   }
@@ -396,13 +459,25 @@
     }
   }
 
-  function setSettingsDisabled(mode, disabled) {
-    if (mode === 'unfollow') {
-      els.delayInput.disabled = disabled;
-      els.maxUnfollowsInput.disabled = disabled;
-      els.skipFollowersInput.disabled = disabled;
-      els.dryRunInput.disabled = disabled;
-      els.whitelistInput.disabled = disabled;
+  function setSettingsDisabled(platform, mode, disabled) {
+    if (platform === 'instagram') {
+      if (mode === 'follow') {
+        els.igFollowDelayInput.disabled = disabled;
+        els.igFollowMaxInput.disabled = disabled;
+        els.igFollowDryRunInput.disabled = disabled;
+      } else {
+        els.igDelayInput.disabled = disabled;
+        els.igMaxUnfollowsInput.disabled = disabled;
+        els.igDryRunInput.disabled = disabled;
+      }
+      return;
+    }
+
+    if (mode === 'follow') {
+      els.followDelayInput.disabled = disabled;
+      els.followMaxInput.disabled = disabled;
+      els.followDryRunInput.disabled = disabled;
+      els.followExcludeInput.disabled = disabled;
     } else if (mode === 'delete') {
       els.delDelayInput.disabled = disabled;
       els.delMaxDeletesInput.disabled = disabled;
@@ -410,9 +485,11 @@
       els.delDryRunInput.disabled = disabled;
       els.delKeywordsInput.disabled = disabled;
     } else {
-      els.igDelayInput.disabled = disabled;
-      els.igMaxUnfollowsInput.disabled = disabled;
-      els.igDryRunInput.disabled = disabled;
+      els.delayInput.disabled = disabled;
+      els.maxUnfollowsInput.disabled = disabled;
+      els.skipFollowersInput.disabled = disabled;
+      els.dryRunInput.disabled = disabled;
+      els.whitelistInput.disabled = disabled;
     }
   }
 
@@ -444,25 +521,58 @@
     }
   }
 
+  function syncModeSelection(platform, subMode) {
+    selectedPlatform = platform === 'instagram' ? 'instagram' : 'x';
+    if (selectedPlatform === 'instagram') {
+      if (subMode === 'unfollow' || subMode === 'follow') {
+        selectedIgMode = subMode;
+      }
+    } else if (subMode === 'unfollow' || subMode === 'follow' || subMode === 'delete') {
+      selectedXMode = subMode;
+    }
+  }
+
   function updateTabChrome() {
-    const isUnfollow = selectedMode === 'unfollow';
-    const isDelete = selectedMode === 'delete';
-    const isIg = selectedMode === 'instagram';
+    const isIg = selectedPlatform === 'instagram';
+    const isXUnfollow = !isIg && selectedXMode === 'unfollow';
+    const isXFollow = !isIg && selectedXMode === 'follow';
+    const isXDelete = !isIg && selectedXMode === 'delete';
+    const isIgUnfollow = isIg && selectedIgMode === 'unfollow';
+    const isIgFollow = isIg && selectedIgMode === 'follow';
 
     els.appRoot.classList.toggle('ig-theme', isIg);
     els.headerSubtitle.textContent = isIg ? 'Sequential Instagram Manager' : 'Sequential X / Twitter Manager';
 
-    els.tabUnfollow.classList.toggle('active', isUnfollow);
-    els.tabUnfollow.setAttribute('aria-selected', String(isUnfollow));
-    els.tabDelete.classList.toggle('active', isDelete);
-    els.tabDelete.setAttribute('aria-selected', String(isDelete));
-    els.tabInstagram.classList.toggle('active', isIg);
-    els.tabInstagram.setAttribute('aria-selected', String(isIg));
+    els.tabPlatformX.classList.toggle('active', !isIg);
+    els.tabPlatformX.setAttribute('aria-selected', String(!isIg));
+    els.tabPlatformInstagram.classList.toggle('active', isIg);
+    els.tabPlatformInstagram.setAttribute('aria-selected', String(isIg));
 
-    els.unfollowSettingsCard.classList.toggle('hidden', !isUnfollow);
-    els.deleteSettingsCard.classList.toggle('hidden', !isDelete);
+    els.xSubTabs.classList.toggle('hidden', isIg);
+    els.igSubTabs.classList.toggle('hidden', !isIg);
+
+    els.tabUnfollow.classList.toggle('active', isXUnfollow);
+    els.tabUnfollow.setAttribute('aria-selected', String(isXUnfollow));
+    els.tabFollow.classList.toggle('active', isXFollow);
+    els.tabFollow.setAttribute('aria-selected', String(isXFollow));
+    els.tabDelete.classList.toggle('active', isXDelete);
+    els.tabDelete.setAttribute('aria-selected', String(isXDelete));
+
+    els.tabIgUnfollow.classList.toggle('active', isIgUnfollow);
+    els.tabIgUnfollow.setAttribute('aria-selected', String(isIgUnfollow));
+    els.tabIgFollow.classList.toggle('active', isIgFollow);
+    els.tabIgFollow.setAttribute('aria-selected', String(isIgFollow));
+
+    els.unfollowSettingsCard.classList.toggle('hidden', !isXUnfollow);
+    els.followSettingsCard.classList.toggle('hidden', !isXFollow);
+    els.deleteSettingsCard.classList.toggle('hidden', !isXDelete);
+
     els.igExceptionsCard.classList.toggle('hidden', !isIg);
-    els.igSettingsCard.classList.toggle('hidden', !isIg);
+    els.igExceptionsTitle.textContent = isIgFollow
+      ? 'Exceptions (Skip Accounts)'
+      : 'Exceptions (Do Not Unfollow)';
+    els.igSettingsCard.classList.toggle('hidden', !isIgUnfollow);
+    els.igFollowSettingsCard.classList.toggle('hidden', !isIgFollow);
   }
 
   function applyBadge(status, labelOverride) {
@@ -478,7 +588,28 @@
     els.statusBadge.className = `badge ${status === 'offline' ? 'idle' : status}`;
   }
 
-  function renderModeLabelsAndStats(mode, stats) {
+  function renderModeLabelsAndStats(platform, mode, stats) {
+    if (platform === 'instagram') {
+      if (mode === 'follow') {
+        els.statPrimaryLabel.textContent = 'Followed';
+        els.statSecondaryLabel.textContent = 'Skipped';
+        els.statPrimary.textContent = String(stats.followed || 0);
+        els.statSecondary.textContent = String(stats.skippedExceptions || 0);
+        els.statFailed.textContent = String(stats.failed || 0);
+        els.startBtn.textContent = 'Start Following Back';
+        els.confirmText.textContent = 'Follow back accounts in this Followers list?';
+      } else {
+        els.statPrimaryLabel.textContent = 'Unfollowed';
+        els.statSecondaryLabel.textContent = 'Protected';
+        els.statPrimary.textContent = String(stats.unfollowed || 0);
+        els.statSecondary.textContent = String(stats.skippedExceptions || 0);
+        els.statFailed.textContent = String(stats.failed || 0);
+        els.startBtn.textContent = 'Start Unfollowing';
+        els.confirmText.textContent = 'Unfollow accounts in this Following list?';
+      }
+      return;
+    }
+
     if (mode === 'delete') {
       els.statPrimaryLabel.textContent = 'Deleted';
       els.statSecondaryLabel.textContent = 'Reposts';
@@ -487,14 +618,14 @@
       els.statFailed.textContent = String(stats.failed || 0);
       els.startBtn.textContent = 'Start Deleting Posts';
       els.confirmText.textContent = 'Permanently delete posts on this profile?';
-    } else if (mode === 'instagram') {
-      els.statPrimaryLabel.textContent = 'Unfollowed';
-      els.statSecondaryLabel.textContent = 'Protected';
-      els.statPrimary.textContent = String(stats.unfollowed || 0);
-      els.statSecondary.textContent = String(stats.skippedExceptions || 0);
+    } else if (mode === 'follow') {
+      els.statPrimaryLabel.textContent = 'Followed';
+      els.statSecondaryLabel.textContent = 'Skipped';
+      els.statPrimary.textContent = String(stats.followed || 0);
+      els.statSecondary.textContent = String(stats.skipped || 0);
       els.statFailed.textContent = String(stats.failed || 0);
-      els.startBtn.textContent = 'Start Unfollowing';
-      els.confirmText.textContent = 'Unfollow accounts in this Following list?';
+      els.startBtn.textContent = 'Start Following Back';
+      els.confirmText.textContent = 'Follow back accounts on this list?';
     } else {
       const skippedTotal = (stats.skippedWhitelist || 0) + (stats.skippedFollowers || 0);
       els.statPrimaryLabel.textContent = 'Unfollowed';
@@ -509,17 +640,25 @@
 
   function renderOfflineForSelectedMode() {
     updateTabChrome();
-    renderModeLabelsAndStats(selectedMode, {});
+    const activeMode = selectedPlatform === 'instagram' ? selectedIgMode : selectedXMode;
+    renderModeLabelsAndStats(selectedPlatform, activeMode, {});
     applyBadge('offline', 'Offline');
 
     els.contextBanner.classList.remove('hidden');
-    if (selectedMode === 'instagram') {
-      els.contextMessage.textContent = 'Open instagram.com, go to your profile, and open your Following list.';
+    if (selectedPlatform === 'instagram') {
+      els.contextMessage.textContent =
+        selectedIgMode === 'follow'
+          ? 'Open instagram.com, go to your profile, and open your Followers list.'
+          : 'Open instagram.com, go to your profile, and open your Following list.';
       els.openTargetBtn.textContent = 'Open Instagram';
       els.statusMessageBox.textContent = 'Not connected to an Instagram tab.';
-    } else if (selectedMode === 'delete') {
+    } else if (selectedXMode === 'delete') {
       els.contextMessage.textContent = 'Open x.com/USERNAME on your profile page to delete posts.';
       els.openTargetBtn.textContent = 'Open X';
+      els.statusMessageBox.textContent = 'Not connected to an X / Twitter tab.';
+    } else if (selectedXMode === 'follow') {
+      els.contextMessage.textContent = 'Open x.com/<handle>/followers to follow back your followers.';
+      els.openTargetBtn.textContent = 'Open My Followers Page';
       els.statusMessageBox.textContent = 'Not connected to an X / Twitter tab.';
     } else {
       els.contextMessage.textContent = 'Open x.com or twitter.com on your Following page to unfollow.';
@@ -531,38 +670,50 @@
     els.activeControls.classList.add('hidden');
     els.confirmBar.classList.add('hidden');
     els.idleControls.classList.remove('hidden');
-    setSettingsDisabled(selectedMode, false);
+    setSettingsDisabled(selectedPlatform, activeMode, false);
     renderLogs([]);
   }
 
   function renderActiveMode() {
     updateTabChrome();
 
-    if (selectedMode === 'instagram') {
+    if (selectedPlatform === 'instagram') {
       if (currentTabPlatform !== 'instagram' || !lastIgPayload) {
         renderOfflineForSelectedMode();
         return;
       }
 
-      const state = lastIgPayload;
-      const status = state.status || 'idle';
-      const stats = state.stats || {};
+      const payload = lastIgPayload;
+      const unfollowState = payload.unfollow || { status: 'idle', stats: {}, logs: [] };
+      const followState = payload.follow || { status: 'idle', stats: {}, logs: [] };
+      const modeState = selectedIgMode === 'follow' ? followState : unfollowState;
+      const otherState = selectedIgMode === 'follow' ? unfollowState : followState;
+      const otherActive = ACTIVE_STATUSES.has(otherState.status);
+
+      const status = modeState.status || 'idle';
+      const stats = modeState.stats || {};
       const isActive = ACTIVE_STATUSES.has(status);
-      const onFollowingList = Boolean(state.onFollowingList);
+      const onValidList =
+        selectedIgMode === 'follow' ? Boolean(payload.onFollowersList) : Boolean(payload.onFollowingList);
 
-      renderModeLabelsAndStats('instagram', stats);
+      renderModeLabelsAndStats('instagram', selectedIgMode, stats);
       applyBadge(status);
-      els.statusMessageBox.textContent = state.message || '';
-      setSettingsDisabled('instagram', isActive);
+      els.statusMessageBox.textContent = modeState.message || '';
+      setSettingsDisabled('instagram', selectedIgMode, isActive);
 
-      if (!onFollowingList && !isActive) {
+      if (!onValidList && !isActive) {
         els.contextBanner.classList.remove('hidden');
-        els.contextMessage.textContent = 'Open your profile and click "Following" to open your Following list.';
-        els.openTargetBtn.textContent = 'Open Following List';
+        if (selectedIgMode === 'follow') {
+          els.contextMessage.textContent = 'Open your profile and click "Followers" to open your Followers list.';
+          els.openTargetBtn.textContent = 'Open Followers List';
+        } else {
+          els.contextMessage.textContent = 'Open your profile and click "Following" to open your Following list.';
+          els.openTargetBtn.textContent = 'Open Following List';
+        }
         els.startBtn.disabled = true;
       } else {
         els.contextBanner.classList.add('hidden');
-        els.startBtn.disabled = false;
+        els.startBtn.disabled = otherActive;
       }
 
       if (isActive) {
@@ -575,41 +726,49 @@
         els.idleControls.classList.remove('hidden');
       }
 
-      renderLogs(state.logs);
+      renderLogs(modeState.logs);
       return;
     }
 
-    // X modes ('unfollow' or 'delete')
+    // X / Twitter modes ('unfollow', 'follow', 'delete')
     if (currentTabPlatform !== 'x' || !lastXPayload) {
       renderOfflineForSelectedMode();
       return;
     }
 
     const payload = lastXPayload;
-    const unfollowState = payload.unfollow || { status: 'idle', stats: {}, logs: [] };
-    const deleteState = payload.delete || { status: 'idle', stats: {}, logs: [] };
-    const modeState = selectedMode === 'delete' ? deleteState : unfollowState;
-    const otherState = selectedMode === 'delete' ? unfollowState : deleteState;
-    const otherActive = ACTIVE_STATUSES.has(otherState.status);
+    const states = {
+      unfollow: payload.unfollow || { status: 'idle', stats: {}, logs: [] },
+      follow: payload.follow || { status: 'idle', stats: {}, logs: [] },
+      delete: payload.delete || { status: 'idle', stats: {}, logs: [] },
+    };
+    const modeState = states[selectedXMode];
+    const otherActive = Object.entries(states).some(
+      ([key, st]) => key !== selectedXMode && ACTIVE_STATUSES.has(st.status)
+    );
 
     const status = modeState.status || 'idle';
     const stats = modeState.stats || {};
     const isActive = ACTIVE_STATUSES.has(status);
 
-    renderModeLabelsAndStats(selectedMode, stats);
+    renderModeLabelsAndStats('x', selectedXMode, stats);
     applyBadge(status);
     els.statusMessageBox.textContent = modeState.message || '';
-    setSettingsDisabled(selectedMode, isActive);
+    setSettingsDisabled('x', selectedXMode, isActive);
 
-    const onValidPage = selectedMode === 'delete'
-      ? Boolean(payload.onProfilePostsPage)
-      : Boolean(payload.onFollowingPage);
+    let onValidPage = false;
+    if (selectedXMode === 'delete') onValidPage = Boolean(payload.onProfilePostsPage);
+    else if (selectedXMode === 'follow') onValidPage = Boolean(payload.onFollowersPage);
+    else onValidPage = Boolean(payload.onFollowingPage);
 
     if (!onValidPage && !isActive) {
       els.contextBanner.classList.remove('hidden');
-      if (selectedMode === 'delete') {
+      if (selectedXMode === 'delete') {
         els.contextMessage.textContent = 'Navigate to your X / Twitter profile page (x.com/USERNAME).';
         els.openTargetBtn.textContent = 'Open My Profile';
+      } else if (selectedXMode === 'follow') {
+        els.contextMessage.textContent = 'Navigate to your X / Twitter Followers page (x.com/<handle>/followers).';
+        els.openTargetBtn.textContent = 'Open My Followers Page';
       } else {
         els.contextMessage.textContent = 'Navigate to your X / Twitter Following page (x.com/<handle>/following).';
         els.openTargetBtn.textContent = 'Open My Following Page';
@@ -639,8 +798,19 @@
     if (payload.platform === 'instagram') {
       currentTabPlatform = 'instagram';
       lastIgPayload = payload;
+      const unfollowState = payload.unfollow || {};
+      const followState = payload.follow || {};
+
       if (!userPickedTab) {
-        selectedMode = 'instagram';
+        if (ACTIVE_STATUSES.has(followState.status)) {
+          syncModeSelection('instagram', 'follow');
+        } else if (ACTIVE_STATUSES.has(unfollowState.status)) {
+          syncModeSelection('instagram', 'unfollow');
+        } else if (payload.onFollowersList && !payload.onFollowingList) {
+          syncModeSelection('instagram', 'follow');
+        } else {
+          syncModeSelection('instagram', 'unfollow');
+        }
       }
       renderActiveMode();
       return;
@@ -649,17 +819,22 @@
     currentTabPlatform = 'x';
     lastXPayload = payload;
     const unfollowState = payload.unfollow || {};
+    const followState = payload.follow || {};
     const deleteState = payload.delete || {};
 
     if (!userPickedTab) {
       if (ACTIVE_STATUSES.has(deleteState.status)) {
-        selectedMode = 'delete';
+        syncModeSelection('x', 'delete');
+      } else if (ACTIVE_STATUSES.has(followState.status)) {
+        syncModeSelection('x', 'follow');
       } else if (ACTIVE_STATUSES.has(unfollowState.status)) {
-        selectedMode = 'unfollow';
+        syncModeSelection('x', 'unfollow');
+      } else if (payload.onFollowersPage) {
+        syncModeSelection('x', 'follow');
       } else if (payload.onProfilePostsPage && !payload.onFollowingPage) {
-        selectedMode = 'delete';
+        syncModeSelection('x', 'delete');
       } else {
-        selectedMode = 'unfollow';
+        syncModeSelection('x', 'unfollow');
       }
     }
     renderActiveMode();
@@ -668,9 +843,14 @@
   async function startExecution() {
     els.confirmBar.classList.add('hidden');
 
-    if (selectedMode === 'instagram') {
-      const config = await saveIgSettings();
-      const response = await sendToActiveTab('instagram', { type: 'START', config });
+    if (selectedPlatform === 'instagram') {
+      const allIg = await saveIgSettings();
+      const config = selectedIgMode === 'follow' ? allIg.follow : allIg.unfollow;
+      const response = await sendToActiveTab('instagram', {
+        type: 'START',
+        mode: selectedIgMode,
+        config,
+      });
       if (response && response.state) {
         handlePlatformPayload(response.state);
       } else if (response && response.error) {
@@ -680,8 +860,8 @@
     }
 
     const allXSettings = await saveXSettings();
-    const config = selectedMode === 'delete' ? allXSettings.delete : allXSettings.unfollow;
-    const response = await sendToActiveTab('x', { type: 'START', mode: selectedMode, config });
+    const config = allXSettings[selectedXMode];
+    const response = await sendToActiveTab('x', { type: 'START', mode: selectedXMode, config });
     if (response && response.state) {
       handlePlatformPayload(response.state);
     } else if (response && response.error) {
@@ -690,16 +870,20 @@
   }
 
   function wireEvents() {
-    const switchTab = (mode) => {
+    const selectTab = (platform, subMode) => {
       userPickedTab = true;
-      selectedMode = mode;
+      syncModeSelection(platform, subMode);
       els.confirmBar.classList.add('hidden');
       renderActiveMode();
     };
 
-    els.tabUnfollow.addEventListener('click', () => switchTab('unfollow'));
-    els.tabDelete.addEventListener('click', () => switchTab('delete'));
-    els.tabInstagram.addEventListener('click', () => switchTab('instagram'));
+    els.tabPlatformX.addEventListener('click', () => selectTab('x'));
+    els.tabPlatformInstagram.addEventListener('click', () => selectTab('instagram'));
+    els.tabUnfollow.addEventListener('click', () => selectTab('x', 'unfollow'));
+    els.tabFollow.addEventListener('click', () => selectTab('x', 'follow'));
+    els.tabDelete.addEventListener('click', () => selectTab('x', 'delete'));
+    els.tabIgUnfollow.addEventListener('click', () => selectTab('instagram', 'unfollow'));
+    els.tabIgFollow.addEventListener('click', () => selectTab('instagram', 'follow'));
 
     const xSettingInputs = [
       els.delayInput,
@@ -707,6 +891,10 @@
       els.skipFollowersInput,
       els.dryRunInput,
       els.whitelistInput,
+      els.followDelayInput,
+      els.followMaxInput,
+      els.followDryRunInput,
+      els.followExcludeInput,
       els.delDelayInput,
       els.delMaxDeletesInput,
       els.delUndoRepostsInput,
@@ -719,7 +907,14 @@
       });
     }
 
-    const igSettingInputs = [els.igDelayInput, els.igMaxUnfollowsInput, els.igDryRunInput];
+    const igSettingInputs = [
+      els.igDelayInput,
+      els.igMaxUnfollowsInput,
+      els.igDryRunInput,
+      els.igFollowDelayInput,
+      els.igFollowMaxInput,
+      els.igFollowDryRunInput,
+    ];
     for (const input of igSettingInputs) {
       input.addEventListener('change', () => {
         void saveIgSettings();
@@ -744,13 +939,14 @@
     els.openTargetBtn.addEventListener('click', async () => {
       const tab = await getActiveTab();
 
-      if (selectedMode === 'instagram') {
+      if (selectedPlatform === 'instagram') {
         if (!tab || typeof tab.id !== 'number' || !isInstagramHostUrl(tab.url)) {
           await chrome.tabs.create({ url: 'https://www.instagram.com/' });
           window.close();
           return;
         }
-        const response = await sendToActiveTab('instagram', { type: 'OPEN_FOLLOWING' });
+        const msgType = selectedIgMode === 'follow' ? 'OPEN_FOLLOWERS' : 'OPEN_FOLLOWING';
+        const response = await sendToActiveTab('instagram', { type: msgType });
         if (response && response.ok && response.state) {
           handlePlatformPayload(response.state);
         } else if (response && response.message) {
@@ -759,11 +955,14 @@
         return;
       }
 
-      let targetUrl = 'https://x.com/following';
-      if (selectedMode === 'delete') {
-        const handle = tab && tab.url ? extractHandleFromXUrl(tab.url) : '';
+      const handle = tab && tab.url ? extractHandleFromXUrl(tab.url) : '';
+      let targetUrl = handle ? `https://x.com/${handle}/following` : 'https://x.com/following';
+      if (selectedXMode === 'follow') {
+        targetUrl = handle ? `https://x.com/${handle}/followers` : 'https://x.com/followers';
+      } else if (selectedXMode === 'delete') {
         targetUrl = handle ? `https://x.com/${handle}` : 'https://x.com';
       }
+
       if (tab && typeof tab.id === 'number' && isXHostUrl(tab.url)) {
         await chrome.tabs.update(tab.id, { url: targetUrl });
       } else {
@@ -774,9 +973,15 @@
 
     els.startBtn.addEventListener('click', () => {
       let isDryRun = false;
-      if (selectedMode === 'instagram') isDryRun = els.igDryRunInput.checked;
-      else if (selectedMode === 'delete') isDryRun = els.delDryRunInput.checked;
-      else isDryRun = els.dryRunInput.checked;
+      if (selectedPlatform === 'instagram') {
+        isDryRun = selectedIgMode === 'follow' ? els.igFollowDryRunInput.checked : els.igDryRunInput.checked;
+      } else if (selectedXMode === 'follow') {
+        isDryRun = els.followDryRunInput.checked;
+      } else if (selectedXMode === 'delete') {
+        isDryRun = els.delDryRunInput.checked;
+      } else {
+        isDryRun = els.dryRunInput.checked;
+      }
 
       if (isDryRun) {
         void startExecution();
@@ -795,36 +1000,30 @@
       els.idleControls.classList.remove('hidden');
     });
 
-    els.pauseResumeBtn.addEventListener('click', async () => {
-      const action = els.pauseResumeBtn.textContent === 'Pause' ? 'PAUSE' : 'RESUME';
-      if (selectedMode === 'instagram') {
-        const response = await sendToActiveTab('instagram', { type: action });
+    async function sendModeAction(type) {
+      if (selectedPlatform === 'instagram') {
+        const response = await sendToActiveTab('instagram', { type, mode: selectedIgMode });
         if (response && response.state) handlePlatformPayload(response.state);
-      } else {
-        const response = await sendToActiveTab('x', { type: action, mode: selectedMode });
-        if (response && response.state) handlePlatformPayload(response.state);
+        return response;
       }
+      const response = await sendToActiveTab('x', { type, mode: selectedXMode });
+      if (response && response.state) handlePlatformPayload(response.state);
+      return response;
+    }
+
+    els.pauseResumeBtn.addEventListener('click', () => {
+      const action = els.pauseResumeBtn.textContent === 'Pause' ? 'PAUSE' : 'RESUME';
+      void sendModeAction(action);
     });
 
-    els.stopBtn.addEventListener('click', async () => {
-      if (selectedMode === 'instagram') {
-        const response = await sendToActiveTab('instagram', { type: 'STOP' });
-        if (response && response.state) handlePlatformPayload(response.state);
-      } else {
-        const response = await sendToActiveTab('x', { type: 'STOP', mode: selectedMode });
-        if (response && response.state) handlePlatformPayload(response.state);
-      }
+    els.stopBtn.addEventListener('click', () => {
+      void sendModeAction('STOP');
     });
 
     els.clearLogBtn.addEventListener('click', async () => {
-      if (selectedMode === 'instagram') {
-        const response = await sendToActiveTab('instagram', { type: 'RESET' });
-        if (response && response.state) handlePlatformPayload(response.state);
-        else renderLogs([]);
-      } else {
-        const response = await sendToActiveTab('x', { type: 'RESET', mode: selectedMode });
-        if (response && response.state) handlePlatformPayload(response.state);
-        else renderLogs([]);
+      const response = await sendModeAction('RESET');
+      if (!response || !response.state) {
+        renderLogs([]);
       }
     });
 
@@ -871,7 +1070,9 @@
       activeTabId = initialTab.id;
       currentTabPlatform = getTabPlatform(initialTab.url);
       if (currentTabPlatform === 'instagram') {
-        selectedMode = 'instagram';
+        syncModeSelection('instagram', selectedIgMode);
+      } else {
+        syncModeSelection('x', selectedXMode);
       }
     }
 

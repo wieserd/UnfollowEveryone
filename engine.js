@@ -9,6 +9,7 @@
 
   const SELECTORS = Object.freeze({
     unfollowButton: '[data-testid$="-unfollow"]',
+    followButton: '[data-testid$="-follow"]',
     confirmButton: '[data-testid="confirmationSheetConfirm"]',
     primaryColumn: '[data-testid="primaryColumn"]',
     userCell: '[data-testid="UserCell"]',
@@ -35,7 +36,11 @@
   const FOLLOWING_TEXT_RE = /^(following|unfollow|folge ich|entfolgen)$/i;
   const FOLLOWING_ARIA_RE = /^(following|unfollow|folge ich|entfolgen)\s+@/i;
   const FOLLOW_TEXT_RE = /^(follow|follow back|folgen|zurückfolgen)$/i;
-  const FOLLOW_ARIA_RE = /^(follow|folgen)\s+@/i;
+  const FOLLOW_ARIA_RE = /^(follow|follow back|folgen|zurückfolgen)\s+@/i;
+  const PENDING_TEXT_RE = /^(pending|requested|ausstehend|angefragt)$/i;
+  const PENDING_ARIA_RE = /^(pending|requested|ausstehend|angefragt)\s+@/i;
+  const FOLLOWS_YOU_TEXT_RE =
+    /^(follows you|folgt dir|vous suit|te sigue|ti segue|segue você|volgt jou|フォローされています|나를 팔로우합니다)$/i;
   const CONFIRM_TEXT_RE = /^(unfollow|entfolgen)(\s+@[A-Za-z0-9_]{1,15})?$/i;
 
   const DELETE_TEXT_RE = /^(delete|löschen)$/i;
@@ -44,6 +49,7 @@
   const REPOSTED_CONTEXT_RE = /(you reposted|you retweeted|du hast repostet|du hast retweetet)/i;
   const NON_MENU_ACTION_RE = /\b(reply|replies|retweet|repost|unretweet|like|unlike|bookmark|share|grok|analytics|view post analytics)\b/i;
   const PROFILE_SUB_TABS = new Set(['with_replies', 'replies', 'media', 'highlights']);
+  const FOLLOWERS_SUB_TABS = new Set(['followers', 'verified_followers', 'followers_you_follow']);
 
   const RESERVED_PATHS = new Set([
     'i',
@@ -74,8 +80,18 @@
     delaySeconds: 1.5,
     retryLimit: 10,
     maxUnfollows: 0,
-    skipFollowers: false,
+    skipFollowers: true,
     whitelist: '',
+    dryRun: false,
+    enableJitter: true,
+    scrollWaitMs: 2000,
+  });
+
+  const DEFAULT_FOLLOW_CONFIG = Object.freeze({
+    delaySeconds: 1.5,
+    retryLimit: 10,
+    maxFollows: 0,
+    excludeHandles: '',
     dryRun: false,
     enableJitter: true,
     scrollWaitMs: 2000,
@@ -108,6 +124,35 @@
       const trimmedPath = parsed.pathname.replace(/\/+$/, '');
       const segments = trimmedPath.split('/').filter(Boolean);
       if (segments.length !== 2 || segments[1] !== 'following') {
+        return false;
+      }
+      const handle = segments[0];
+      if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) {
+        return false;
+      }
+      if (RESERVED_PATHS.has(handle.toLowerCase())) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Returns true if urlString points to a user's /followers, /verified_followers, or /followers_you_follow page.
+   */
+  function isFollowersPage(urlString) {
+    if (typeof urlString !== 'string' || !urlString) return false;
+    try {
+      const parsed = new URL(urlString);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'x.com' && host !== 'www.x.com' && host !== 'twitter.com' && host !== 'www.twitter.com') {
+        return false;
+      }
+      const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+      const segments = trimmedPath.split('/').filter(Boolean);
+      if (segments.length !== 2 || !FOLLOWERS_SUB_TABS.has(segments[1].toLowerCase())) {
         return false;
       }
       const handle = segments[0];
@@ -218,7 +263,7 @@
     return false;
   }
 
-  function countFollowingButtonsIn(el) {
+  function countUserActionButtonsIn(el) {
     if (!el || typeof el.querySelectorAll !== 'function') return 0;
     const btns = el.querySelectorAll('button, [role="button"]');
     let count = 0;
@@ -226,7 +271,14 @@
       const tid = typeof b.getAttribute === 'function' ? b.getAttribute('data-testid') || '' : '';
       const text = ((b && b.textContent) || '').trim();
       const aria = typeof b.getAttribute === 'function' ? (b.getAttribute('aria-label') || '').trim() : '';
-      if (tid.endsWith('-unfollow') || FOLLOWING_TEXT_RE.test(text) || FOLLOWING_ARIA_RE.test(aria)) {
+      if (
+        tid.endsWith('-unfollow') ||
+        tid.endsWith('-follow') ||
+        FOLLOWING_TEXT_RE.test(text) ||
+        FOLLOWING_ARIA_RE.test(aria) ||
+        FOLLOW_TEXT_RE.test(text) ||
+        FOLLOW_ARIA_RE.test(aria)
+      ) {
         count += 1;
       }
     }
@@ -250,7 +302,7 @@
       if (tag === 'MAIN' || tag === 'SECTION' || tag === 'BODY' || tag === 'HTML') {
         break;
       }
-      if (hasProfileLinkOrHandle(current) && countFollowingButtonsIn(current) <= 1) {
+      if (hasProfileLinkOrHandle(current) && countUserActionButtonsIn(current) <= 1) {
         return current;
       }
       current = current.parentElement || null;
@@ -268,10 +320,7 @@
     return false;
   }
 
-  /**
-   * Finds candidate unfollow buttons in priority order (data-testid, aria-label, Tailwind text).
-   */
-  function findUnfollowButtons(rootEl, doc, win) {
+  function findActionButtons(rootEl, doc, win, opts) {
     const scope = rootEl || doc;
     if (!scope || typeof scope.querySelectorAll !== 'function') return [];
 
@@ -287,35 +336,105 @@
       results.push(btn);
     };
 
-    // Priority 1: Classic [data-testid$="-unfollow"]
-    const testIdButtons = scope.querySelectorAll(SELECTORS.unfollowButton);
+    // Priority 1: data-testid selector
+    const testIdButtons = scope.querySelectorAll(opts.testIdSelector);
     for (const btn of testIdButtons) {
-      if (isExcludedContainer(btn, false)) continue;
+      if (isExcludedContainer(btn, Boolean(opts.excludeDialogForTestId))) continue;
       addCandidate(btn);
     }
 
-    // Priority 2: Buttons with aria-label like "Following @handle"
+    // Priority 2: aria-label regex
     const ariaButtons = scope.querySelectorAll('button[aria-label], [role="button"][aria-label]');
     for (const btn of ariaButtons) {
       if (isExcludedContainer(btn, true)) continue;
       const aria = typeof btn.getAttribute === 'function' ? (btn.getAttribute('aria-label') || '').trim() : '';
-      if (FOLLOWING_ARIA_RE.test(aria)) {
+      if (opts.ariaRe.test(aria)) {
         addCandidate(btn);
       }
     }
 
-    // Priority 3: Tailwind UI fallback matching visible "Following" text inside a user row
+    // Priority 3: Tailwind UI fallback matching visible text inside a user row
     const genericButtons = scope.querySelectorAll('button, [role="button"]');
     for (const btn of genericButtons) {
       if (seen.has(btn)) continue;
       if (isExcludedContainer(btn, true)) continue;
       const text = ((btn && btn.textContent) || '').trim();
-      if (FOLLOWING_TEXT_RE.test(text) && findUserRow(btn)) {
+      if (opts.textRe.test(text) && findUserRow(btn)) {
         addCandidate(btn);
       }
     }
 
     return results;
+  }
+
+  /**
+   * Finds candidate unfollow buttons in priority order (data-testid, aria-label, Tailwind text).
+   */
+  function findUnfollowButtons(rootEl, doc, win) {
+    return findActionButtons(rootEl, doc, win, {
+      testIdSelector: SELECTORS.unfollowButton,
+      ariaRe: FOLLOWING_ARIA_RE,
+      textRe: FOLLOWING_TEXT_RE,
+      excludeDialogForTestId: false,
+    });
+  }
+
+  /**
+   * Finds candidate follow-back buttons in priority order (data-testid, aria-label, Tailwind text).
+   */
+  function findFollowBackButtons(rootEl, doc, win) {
+    return findActionButtons(rootEl, doc, win, {
+      testIdSelector: SELECTORS.followButton,
+      ariaRe: FOLLOW_ARIA_RE,
+      textRe: FOLLOW_TEXT_RE,
+      excludeDialogForTestId: true,
+    });
+  }
+
+  function containerHasFollowsYouBadge(container) {
+    if (!container) return false;
+    if (typeof container.querySelector === 'function') {
+      if (container.querySelector(SELECTORS.followsYou)) {
+        return true;
+      }
+      if (container.querySelector('[aria-label="Follows you"], [aria-label="Folgt dir"]')) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const nodes = container.querySelectorAll('span, div, p');
+      for (const node of nodes) {
+        const text = ((node && node.textContent) || '').trim();
+        if (FOLLOWS_YOU_TEXT_RE.test(text)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Detects whether a user row carries a "Follows you" / localized follower indicator.
+   */
+  function hasFollowsYouIndicator(cell, button) {
+    if (containerHasFollowsYouBadge(cell)) {
+      return true;
+    }
+
+    let current = (cell && cell.parentElement) || (button && button.parentElement) || null;
+    let depth = 0;
+    while (current && depth < 2) {
+      const tag = typeof current.tagName === 'string' ? current.tagName.toUpperCase() : '';
+      if (tag === 'MAIN' || tag === 'SECTION' || tag === 'BODY' || tag === 'HTML') {
+        break;
+      }
+      if (countUserActionButtonsIn(current) <= 1 && containerHasFollowsYouBadge(current)) {
+        return true;
+      }
+      current = current.parentElement || null;
+      depth += 1;
+    }
+    return false;
   }
 
   /**
@@ -356,7 +475,7 @@
       }
     }
 
-    const followsYou = Boolean(cell && typeof cell.querySelector === 'function' && cell.querySelector(SELECTORS.followsYou));
+    const followsYou = hasFollowsYouIndicator(cell, button);
     return { userId, handle, followsYou };
   }
 
@@ -481,6 +600,50 @@
       if (!stillExistsInDoc && !cellHasUnfollow) {
         return true;
       }
+    }
+
+    return false;
+  }
+
+  /**
+   * Checks whether a clicked Follow / Follow back button transitioned to Following or Pending.
+   */
+  function isButtonFollowed(button, cell, userId, doc) {
+    if (button && typeof button.getAttribute === 'function') {
+      const currentTestId = button.getAttribute('data-testid');
+      if (
+        typeof currentTestId === 'string' &&
+        currentTestId &&
+        (currentTestId.endsWith('-unfollow') || currentTestId.endsWith('-cancel'))
+      ) {
+        return true;
+      }
+      const aria = (button.getAttribute('aria-label') || '').trim();
+      if (aria && (FOLLOWING_ARIA_RE.test(aria) || PENDING_ARIA_RE.test(aria))) {
+        return true;
+      }
+    }
+
+    if (button && typeof button.textContent === 'string') {
+      const text = button.textContent.trim();
+      if (FOLLOWING_TEXT_RE.test(text) || PENDING_TEXT_RE.test(text)) {
+        return true;
+      }
+    }
+
+    if (userId && userId.endsWith('-follow')) {
+      const prefix = userId.slice(0, -'-follow'.length);
+      const followedSelector = `[data-testid="${prefix}-unfollow"], [data-testid="${prefix}-cancel"]`;
+      if (cell && typeof cell.querySelector === 'function' && cell.querySelector(followedSelector)) {
+        return true;
+      }
+      if (doc && typeof doc.querySelector === 'function' && doc.querySelector(followedSelector)) {
+        return true;
+      }
+    }
+
+    if (button && button.isConnected === false) {
+      return true;
     }
 
     return false;
@@ -845,8 +1008,18 @@
     return {
       ...sanitizeBaseConfig(src, DEFAULT_CONFIG),
       maxUnfollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
-      skipFollowers: Boolean(src.skipFollowers),
+      skipFollowers: src.skipFollowers === undefined ? DEFAULT_CONFIG.skipFollowers : Boolean(src.skipFollowers),
       whitelist: typeof src.whitelist === 'string' ? src.whitelist : '',
+    };
+  }
+
+  function sanitizeFollowConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const max = Number(src.maxFollows);
+    return {
+      ...sanitizeBaseConfig(src, DEFAULT_FOLLOW_CONFIG),
+      maxFollows: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
+      excludeHandles: typeof src.excludeHandles === 'string' ? src.excludeHandles : '',
     };
   }
 
@@ -1687,21 +1860,150 @@
     });
   }
 
+  /**
+   * Creates the sequential follow-back controller for X Followers pages.
+   */
+  function createFollowBackController(deps = {}) {
+    return createLoopController(deps, {
+      readyMessage: 'Ready on your Followers page.',
+      invalidUrlError: 'Open your X/Twitter Followers page (x.com/<handle>/followers) first.',
+      navigatedAwayMsg: 'Stopped: navigated away from a Followers page.',
+      startMessage: 'Following back accounts...',
+      dryRunStartMessage: 'Dry run started (no accounts will be followed)...',
+      startLog: 'Started following back.',
+      dryRunLog: 'Started in Dry Run mode (no accounts will be followed).',
+      resumeMessage: 'Resumed following back...',
+      dryRunResumeMessage: 'Resumed dry run...',
+      doneMessage: 'Finished! Reload the page to check if any followers remain.',
+      scrollItemLabel: 'followers',
+      initialStats: {
+        followed: 0,
+        skipped: 0,
+        failed: 0,
+      },
+      defaultConfig: DEFAULT_FOLLOW_CONFIG,
+      sanitizeConfig: sanitizeFollowConfig,
+      isValidUrl: isFollowersPage,
+      isLimitReached: (stats, cfg) => cfg.maxFollows > 0 && stats.followed >= cfg.maxFollows,
+      limitReachedMsg: (cfg) => `Reached limit of ${cfg.maxFollows} follow backs.`,
+      createSession: (cfg) => ({
+        excludeSet: parseWhitelist(cfg.excludeHandles),
+        processedKeys: new Set(),
+        processedElements: new WeakSet(),
+      }),
+      processNext: async (rootEl, ctx) => {
+        const { doc, win, token, cfg, state, session } = ctx;
+        const getKey = (btn) => {
+          const uid = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-testid') || '' : '';
+          if (uid) return uid;
+          const info = extractUserInfo(btn);
+          return info.handle ? `@${info.handle}` : '';
+        };
+        const isProcessed = (btn, key) =>
+          session.processedElements.has(btn) || Boolean(key && session.processedKeys.has(key));
+        const markProcessed = (btn, key) => {
+          session.processedElements.add(btn);
+          if (key) session.processedKeys.add(key);
+        };
+
+        const candidates = findFollowBackButtons(rootEl, doc, win);
+        let button = null;
+        for (const candidate of candidates) {
+          if (!isProcessed(candidate, getKey(candidate))) {
+            button = candidate;
+            break;
+          }
+        }
+        if (!button) return 'none';
+
+        const info = extractUserInfo(button);
+        const cell = findUserRow(button);
+        const key = info.userId || (info.handle ? `@${info.handle}` : '');
+        const label = info.handle ? `@${info.handle}` : info.userId || 'unknown user';
+
+        if (info.handle && session.excludeSet.has(info.handle)) {
+          markProcessed(button, key);
+          state.stats.skipped += 1;
+          ctx.addLog('info', `Skipped ${label} (excluded).`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 90));
+          return 'processed';
+        }
+
+        if (cfg.dryRun) {
+          markProcessed(button, key);
+          state.stats.followed += 1;
+          state.message = `[Dry run] Simulated follow (${state.stats.followed})...`;
+          ctx.addLog('info', `[Dry run] Would follow ${label}.`);
+          ctx.emit();
+          ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 90));
+          const dryDelay = Math.min(ctx.computeActionDelayMs(cfg), 300);
+          if (!(await ctx.interruptibleSleep(dryDelay, token))) return 'aborted';
+          return 'processed';
+        }
+
+        ctx.scrollTargetIntoView(button);
+        const settleMs = Math.min(100, cfg.scrollWaitMs);
+        if (settleMs > 0) {
+          if (!(await ctx.interruptibleSleep(settleMs, token))) return 'aborted';
+        }
+
+        if (typeof button.click === 'function') {
+          button.click();
+        }
+
+        const followProbe = await ctx.pollUntil(token, 2500, 100, () =>
+          isButtonFollowed(button, cell, info.userId, doc) ? true : null
+        );
+        if (followProbe.aborted || ctx.isStopped()) return 'aborted';
+
+        if (followProbe.result) {
+          markProcessed(button, key);
+          state.stats.followed += 1;
+          state.message = `Followed ${label} (${state.stats.followed} total).`;
+          ctx.addLog('success', `Followed ${label}.`);
+          ctx.emit();
+        } else {
+          markProcessed(button, key);
+          state.stats.failed += 1;
+          ctx.addLog('warn', `Follow button did not update for ${label}; skipped.`);
+          ctx.emit();
+        }
+
+        ctx.scrollByAmount(ctx.getRowAdvanceHeight(cell, button, 100));
+
+        if (!(await ctx.checkRateLimit())) return 'aborted';
+        if (cfg.maxFollows > 0 && state.stats.followed >= cfg.maxFollows) {
+          return 'limit';
+        }
+
+        const waitMs = ctx.computeActionDelayMs(cfg);
+        if (!(await ctx.interruptibleSleep(waitMs, token))) return 'aborted';
+        return 'processed';
+      },
+    });
+  }
+
   return {
     SELECTORS,
     DEFAULT_CONFIG,
+    DEFAULT_FOLLOW_CONFIG,
     DEFAULT_DELETE_CONFIG,
     isFollowingPage,
+    isFollowersPage,
     isProfilePostsPage,
     getProfileHandleFromUrl,
     parseWhitelist,
     parseExcludeKeywords,
     findUserRow,
     findUnfollowButtons,
+    findFollowBackButtons,
+    hasFollowsYouIndicator,
     extractUserInfo,
     detectRateLimit,
     findConfirmButton,
     isButtonUnfollowed,
+    isButtonFollowed,
     findPostElements,
     getPostKey,
     findUnretweetButton,
@@ -1710,6 +2012,7 @@
     findDeleteMenuItem,
     findDeleteConfirmButton,
     createUnfollowController,
+    createFollowBackController,
     createDeletePostsController,
   };
 });

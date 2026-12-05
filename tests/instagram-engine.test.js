@@ -9,6 +9,7 @@ const {
   isFollowingUrl,
   isFollowersUrl,
   isFollowingContext,
+  isFollowersContext,
   parseInstagramUsername,
   parseExceptionList,
   parseExceptions,
@@ -16,6 +17,7 @@ const {
   extractUserInfo,
   detectRateLimit,
   createUnfollowController,
+  createFollowBackController,
 } = engine;
 
 function flushMicrotasks() {
@@ -820,4 +822,127 @@ test('supports localized German button labels (Abonniert / Nicht mehr folgen)', 
     { type: 'unfollow', handle: 'freund_de' },
     { type: 'confirm', handle: 'freund_de' },
   ]);
+});
+
+test('isFollowersContext and Instagram createFollowBackController follow back in Followers modal, protect exceptions, and ignore Remove buttons', async () => {
+  const followed = [];
+  let removeClicked = false;
+
+  function makeFollowerRow(handle, buttonText, nextText = 'Following') {
+    let label = buttonText;
+    let removeBtn = null;
+    const row = {
+      tagName: 'DIV',
+      get textContent() {
+        return `@${handle} ${label}`;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'a[href]') return [{ getAttribute: () => `/${handle}/` }];
+        if (sel === 'button, [role="button"]') return removeBtn ? [btn, removeBtn] : [btn];
+        return [];
+      },
+      parentElement: null,
+    };
+
+    const btn = {
+      isConnected: true,
+      tagName: 'BUTTON',
+      parentElement: row,
+      get textContent() {
+        return label;
+      },
+      getAttribute: () => null,
+      closest(sel) {
+        if (sel === 'button, [role="button"]') return btn;
+        if (sel === SELECTORS.dialog) return followersDialog;
+        return null;
+      },
+      scrollIntoView() {},
+      click() {
+        label = nextText;
+        followed.push(handle);
+      },
+    };
+
+    removeBtn = {
+      isConnected: true,
+      tagName: 'BUTTON',
+      parentElement: row,
+      textContent: 'Remove',
+      getAttribute: () => null,
+      closest(sel) {
+        if (sel === 'button, [role="button"]') return removeBtn;
+        if (sel === SELECTORS.dialog) return followersDialog;
+        return null;
+      },
+      click() {
+        removeClicked = true;
+      },
+    };
+
+    return { btn, removeBtn };
+  }
+
+  const r1 = makeFollowerRow('keep_skip', 'Follow');
+  const r2 = makeFollowerRow('new_friend', 'Follow back', 'Following');
+  const r3 = makeFollowerRow('private_fan', 'Follow', 'Requested');
+
+  const followersDialog = {
+    isConnected: true,
+    scrollHeight: 600,
+    clientHeight: 600,
+    matches: (s) => s === SELECTORS.dialog,
+    querySelectorAll(sel) {
+      if (sel === SELECTORS.heading) return [{ textContent: 'Followers' }];
+      if (sel === 'button, [role="button"]') {
+        return [r1.btn, r1.removeBtn, r2.btn, r2.removeBtn, r3.btn, r3.removeBtn];
+      }
+      return [];
+    },
+    querySelector: () => null,
+  };
+
+  const doc = {
+    body: { scrollHeight: 1000 },
+    querySelectorAll(sel) {
+      if (sel === SELECTORS.dialog) return [followersDialog];
+      if (sel === SELECTORS.alert) return [];
+      return [];
+    },
+    querySelector: () => null,
+  };
+
+  const win = {
+    location: { href: 'https://www.instagram.com/myaccount/followers/' },
+    innerHeight: 800,
+    scrollY: 0,
+    scrollBy() {},
+    scrollTo() {},
+  };
+
+  assert.equal(isFollowersContext(win.location.href, doc, win), true);
+  assert.equal(isFollowingContext(win.location.href, doc, win), false);
+
+  const controller = createFollowBackController({
+    doc,
+    win,
+    sleepFn: () => Promise.resolve(),
+    randomFn: () => 0,
+  });
+
+  controller.start({
+    exceptions: ['keep_skip'],
+    delaySeconds: 0,
+    retryLimit: 1,
+    enableJitter: false,
+    scrollWaitMs: 0,
+  });
+  await waitUntil(() => controller.getState().status === 'done');
+
+  const st = controller.getState();
+  assert.equal(removeClicked, false, 'Must never click Remove buttons');
+  assert.equal(st.stats.skippedExceptions, 1);
+  assert.equal(st.stats.followed, 2);
+  assert.equal(st.stats.failed, 0);
+  assert.deepEqual(followed, ['new_friend', 'private_fan']);
 });

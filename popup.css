@@ -82,7 +82,7 @@ h2 {
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 4px;
   padding: 3px;
   background: var(--card);
@@ -93,10 +93,10 @@ h2 {
 .tab-btn {
   border: none;
   border-radius: 7px;
-  padding: 6px 6px;
+  padding: 6px 8px;
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -114,6 +114,54 @@ h2 {
 
 .app.ig-theme .tab-btn.active {
   background: rgba(225, 48, 108, 0.18);
+  color: #ff6b9d;
+}
+
+.sub-tabs {
+  display: grid;
+  gap: 4px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.sub-tabs.three-col {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.sub-tabs.two-col {
+  grid-template-columns: 1fr 1fr;
+}
+
+.sub-tabs.one-col {
+  grid-template-columns: 1fr;
+}
+
+.sub-tab-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sub-tab-btn:hover {
+  color: var(--text);
+}
+
+.sub-tab-btn.active {
+  background: rgba(29, 155, 240, 0.15);
+  color: var(--primary);
+}
+
+.app.ig-theme .sub-tab-btn.active {
+  background: rgba(225, 48, 108, 0.14);
   color: #ff6b9d;
 }
 
