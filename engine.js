@@ -2,7 +2,7 @@
   if (typeof module === 'object' && module.exports) {
     module.exports = factory();
   } else {
-    root.XUnfollowEngine = root.XUnfollowEngine || factory();
+    root.XUnfollowEngine = factory();
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -123,7 +123,10 @@
       }
       const trimmedPath = parsed.pathname.replace(/\/+$/, '');
       const segments = trimmedPath.split('/').filter(Boolean);
-      if (segments.length !== 2 || segments[1] !== 'following') {
+      if (segments.length === 1 && segments[0].toLowerCase() === 'following') {
+        return true;
+      }
+      if (segments.length !== 2 || segments[1].toLowerCase() !== 'following') {
         return false;
       }
       const handle = segments[0];
@@ -152,6 +155,9 @@
       }
       const trimmedPath = parsed.pathname.replace(/\/+$/, '');
       const segments = trimmedPath.split('/').filter(Boolean);
+      if (segments.length === 1 && segments[0].toLowerCase() === 'followers') {
+        return true;
+      }
       if (segments.length !== 2 || !FOLLOWERS_SUB_TABS.has(segments[1].toLowerCase())) {
         return false;
       }
@@ -293,16 +299,24 @@
     if (typeof button.closest === 'function') {
       const cell = button.closest(SELECTORS.userCell);
       if (cell) return cell;
+      const innerCell = button.closest(SELECTORS.cellInnerDiv);
+      if (innerCell && countUserActionButtonsIn(innerCell) <= 1) {
+        return innerCell;
+      }
     }
 
     let current = button.parentElement || null;
     let depth = 0;
-    while (current && depth < 6) {
+    while (current && depth < 12) {
       const tag = typeof current.tagName === 'string' ? current.tagName.toUpperCase() : '';
       if (tag === 'MAIN' || tag === 'SECTION' || tag === 'BODY' || tag === 'HTML') {
         break;
       }
-      if (hasProfileLinkOrHandle(current) && countUserActionButtonsIn(current) <= 1) {
+      const actionCount = countUserActionButtonsIn(current);
+      if (actionCount > 1) {
+        break;
+      }
+      if (hasProfileLinkOrHandle(current)) {
         return current;
       }
       current = current.parentElement || null;

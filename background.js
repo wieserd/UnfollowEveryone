@@ -55,7 +55,7 @@ function extractModeSummary(payload) {
     }
     if (mode === 'follow') {
       const followed = typeof stats.followed === 'number' ? stats.followed : 0;
-      const skipped = typeof stats.skipped || 0 ? stats.skipped : 0;
+      const skipped = typeof stats.skipped === 'number' ? stats.skipped : 0;
       const failed = typeof stats.failed === 'number' ? stats.failed : 0;
       return {
         mode,

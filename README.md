@@ -1,5 +1,13 @@
 # UnfollowEveryone
 
+> [!WARNING]
+> **Disclaimer — Use at Your Own Risk**
+>
+> - **No Affiliation:** This project is independent and is **not affiliated with, endorsed by, or associated with X Corp. (Twitter), Instagram, Meta Platforms, Inc.,** or any related entities.
+> - **Provided "AS IS":** This software is provided **"AS IS"**, without warranty or guarantee of any kind, express or implied.
+> - **Account Risk:** Automating browser actions (unfollowing, following back, or deleting posts) may violate platform Terms of Service and **can result in rate limits, temporary restrictions, or permanent account bans/suspensions**.
+> - **Your Responsibility:** You use this extension **entirely at your own risk**. Test with **Dry Run** first and use conservative delays. The authors and contributors accept no liability for any damages or account actions.
+
 A Manifest V3 Chrome extension for safely **unfollowing everyone**, **following back followers**, or **deleting all posts & reposts** across **X (Twitter)** and **Instagram** sequentially.
 
 ## Features

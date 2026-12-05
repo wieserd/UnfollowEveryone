@@ -1578,3 +1578,49 @@ test('isFollowersPage and X createFollowBackController support classic and Tailw
   assert.equal(ctrlDry.getState().stats.followed, 1);
   assert.equal(followedHandles.length, dryClicksBefore);
 });
+
+test('accepts 1-segment /following & /followers URLs and finds 9-level nested Tailwind rows', () => {
+  assert.equal(isFollowingPage('https://x.com/following'), true);
+  assert.equal(isFollowingPage('https://twitter.com/following/'), true);
+  assert.equal(isFollowersPage('https://x.com/followers'), true);
+  assert.equal(isFollowersPage('https://twitter.com/followers/'), true);
+
+  let btnRef = null;
+  const rowRoot = {
+    tagName: 'DIV',
+    textContent: '@deepuser Follows you Follow back',
+    querySelectorAll(sel) {
+      if (sel === 'a[href^="/"]') return [{ getAttribute: () => '/deepuser' }];
+      if (sel === 'button, [role="button"]') return [btnRef];
+      if (sel === 'span, div, p') return [{ textContent: 'Follows you' }];
+      return [];
+    },
+    querySelector: () => null,
+    parentElement: { tagName: 'SECTION' },
+  };
+
+  // Wrap 9 levels deep inside rowRoot
+  let current = rowRoot;
+  for (let i = 0; i < 9; i += 1) {
+    current = {
+      tagName: 'DIV',
+      textContent: 'Follow back',
+      querySelectorAll: (sel) => (sel === 'button, [role="button"]' ? [btnRef] : []),
+      querySelector: () => null,
+      parentElement: current,
+    };
+  }
+
+  btnRef = {
+    isConnected: true,
+    tagName: 'BUTTON',
+    textContent: 'Follow back',
+    getAttribute: () => null,
+    closest: (sel) => (sel === 'button, [role="button"]' ? btnRef : null),
+    parentElement: current,
+  };
+
+  const info = extractUserInfo(btnRef);
+  assert.equal(info.handle, 'deepuser');
+  assert.equal(info.followsYou, true);
+});

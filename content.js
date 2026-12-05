@@ -1,9 +1,18 @@
 (() => {
   'use strict';
 
-  if (window.__xUnfollowContentLoaded) {
+  const CONTENT_VERSION = 2;
+  if (window.__xUnfollowContentVersion === CONTENT_VERSION) {
     return;
   }
+  if (typeof window.__xUnfollowCleanup === 'function') {
+    try {
+      window.__xUnfollowCleanup();
+    } catch {
+      // Ignore cleanup errors from older injected versions.
+    }
+  }
+  window.__xUnfollowContentVersion = CONTENT_VERSION;
   window.__xUnfollowContentLoaded = true;
 
   const Engine = window.XUnfollowEngine;
@@ -348,7 +357,7 @@
     return entries.some(([name, ctrl]) => name !== targetMode && isControllerActive(ctrl));
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  function onRuntimeMessage(message, _sender, sendResponse) {
     if (!message || typeof message.type !== 'string') {
       return false;
     }
@@ -402,5 +411,25 @@
 
     sendResponse(result);
     return false;
-  });
+  }
+
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
+  window.__xUnfollowCleanup = () => {
+    try {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    } catch {
+      // Ignore listener removal errors.
+    }
+    try {
+      unfollowController.stop();
+      followController.stop();
+      deleteController.stop();
+    } catch {
+      // Ignore controller stop errors.
+    }
+    if (hudElements && hudElements.host && hudElements.host.parentNode) {
+      hudElements.host.parentNode.removeChild(hudElements.host);
+    }
+  };
 })();

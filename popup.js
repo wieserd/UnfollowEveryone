@@ -116,6 +116,7 @@
   let selectedXMode = 'unfollow'; // 'unfollow' | 'follow' | 'delete'
   let selectedIgMode = 'unfollow'; // 'unfollow' | 'follow'
   let userPickedTab = false;
+  let confirmingStart = false;
   let lastXPayload = null;
   let lastIgPayload = null;
   let igExceptions = [];
@@ -444,18 +445,32 @@
         ? ['instagram-engine.js', 'instagram-content.js']
         : ['engine.js', 'content.js'];
 
-    try {
-      return await chrome.tabs.sendMessage(tab.id, message);
-    } catch {
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files,
-        });
-        return await chrome.tabs.sendMessage(tab.id, message);
-      } catch (err) {
-        return { ok: false, error: err && err.message ? err.message : 'Unable to connect to page.' };
+    const isStaleResponse = (resp) => {
+      if (!resp) return true;
+      if (message.type === 'GET_STATE' && resp.ok && resp.state) {
+        if (currentTabPlatform === 'x' && !('onFollowersPage' in resp.state)) return true;
+        if (currentTabPlatform === 'instagram' && !('onFollowersList' in resp.state)) return true;
       }
+      return false;
+    };
+
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, message);
+      if (!isStaleResponse(response)) {
+        return response;
+      }
+    } catch {
+      // Fall through to inject scripts and retry once.
+    }
+
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files,
+      });
+      return await chrome.tabs.sendMessage(tab.id, message);
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Unable to connect to page.' };
     }
   }
 
@@ -666,6 +681,7 @@
       els.statusMessageBox.textContent = 'Not connected to an X / Twitter tab.';
     }
 
+    confirmingStart = false;
     els.startBtn.disabled = true;
     els.activeControls.classList.add('hidden');
     els.confirmBar.classList.add('hidden');
@@ -717,12 +733,18 @@
       }
 
       if (isActive) {
+        confirmingStart = false;
         els.idleControls.classList.add('hidden');
         els.confirmBar.classList.add('hidden');
         els.activeControls.classList.remove('hidden');
         els.pauseResumeBtn.textContent = status === 'running' ? 'Pause' : 'Resume';
+      } else if (confirmingStart) {
+        els.activeControls.classList.add('hidden');
+        els.idleControls.classList.add('hidden');
+        els.confirmBar.classList.remove('hidden');
       } else {
         els.activeControls.classList.add('hidden');
+        els.confirmBar.classList.add('hidden');
         els.idleControls.classList.remove('hidden');
       }
 
@@ -780,12 +802,18 @@
     }
 
     if (isActive) {
+      confirmingStart = false;
       els.idleControls.classList.add('hidden');
       els.confirmBar.classList.add('hidden');
       els.activeControls.classList.remove('hidden');
       els.pauseResumeBtn.textContent = status === 'running' ? 'Pause' : 'Resume';
+    } else if (confirmingStart) {
+      els.activeControls.classList.add('hidden');
+      els.idleControls.classList.add('hidden');
+      els.confirmBar.classList.remove('hidden');
     } else {
       els.activeControls.classList.add('hidden');
+      els.confirmBar.classList.add('hidden');
       els.idleControls.classList.remove('hidden');
     }
 
@@ -841,6 +869,7 @@
   }
 
   async function startExecution() {
+    confirmingStart = false;
     els.confirmBar.classList.add('hidden');
 
     if (selectedPlatform === 'instagram') {
@@ -853,7 +882,8 @@
       });
       if (response && response.state) {
         handlePlatformPayload(response.state);
-      } else if (response && response.error) {
+      }
+      if (response && response.error) {
         els.statusMessageBox.textContent = response.error;
       }
       return;
@@ -864,7 +894,8 @@
     const response = await sendToActiveTab('x', { type: 'START', mode: selectedXMode, config });
     if (response && response.state) {
       handlePlatformPayload(response.state);
-    } else if (response && response.error) {
+    }
+    if (response && response.error) {
       els.statusMessageBox.textContent = response.error;
     }
   }
@@ -872,6 +903,7 @@
   function wireEvents() {
     const selectTab = (platform, subMode) => {
       userPickedTab = true;
+      confirmingStart = false;
       syncModeSelection(platform, subMode);
       els.confirmBar.classList.add('hidden');
       renderActiveMode();
@@ -986,6 +1018,7 @@
       if (isDryRun) {
         void startExecution();
       } else {
+        confirmingStart = true;
         els.idleControls.classList.add('hidden');
         els.confirmBar.classList.remove('hidden');
       }
@@ -996,6 +1029,7 @@
     });
 
     els.cancelStartBtn.addEventListener('click', () => {
+      confirmingStart = false;
       els.confirmBar.classList.add('hidden');
       els.idleControls.classList.remove('hidden');
     });

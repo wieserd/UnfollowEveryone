@@ -2,7 +2,7 @@
   if (typeof module === 'object' && module.exports) {
     module.exports = factory();
   } else {
-    root.IGUnfollowEngine = root.IGUnfollowEngine || factory();
+    root.IGUnfollowEngine = factory();
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -248,15 +248,34 @@
 
   function getDirectDialogHeadingMatch(dialog, regex) {
     if (!dialog || typeof dialog.querySelectorAll !== 'function') return false;
-    const headings = dialog.querySelectorAll(SELECTORS.heading);
-    for (const h of headings) {
-      if (typeof h.closest === 'function') {
-        const closestDialog = h.closest(SELECTORS.dialog);
+    const isDirectNode = (el) => {
+      if (typeof el.closest === 'function') {
+        const closestDialog = el.closest(SELECTORS.dialog);
         if (closestDialog && closestDialog !== dialog) {
-          continue;
+          return false;
         }
       }
+      return true;
+    };
+
+    const headings = dialog.querySelectorAll(SELECTORS.heading);
+    for (const h of headings) {
+      if (!isDirectNode(h)) continue;
       const text = ((h && h.textContent) || '').trim();
+      if (regex.test(text)) {
+        return true;
+      }
+    }
+
+    // Fallback: Instagram often renders modal titles in plain <div> or <span> elements.
+    const textNodes = dialog.querySelectorAll('div, span');
+    const limit = Math.min(textNodes.length, 60);
+    for (let i = 0; i < limit; i += 1) {
+      const node = textNodes[i];
+      if (!node || !isDirectNode(node)) continue;
+      if (typeof node.closest === 'function' && node.closest('button, [role="button"], a')) continue;
+      if (typeof node.querySelector === 'function' && node.querySelector('button, [role="button"], a')) continue;
+      const text = ((node && node.textContent) || '').trim();
       if (regex.test(text)) {
         return true;
       }

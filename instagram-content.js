@@ -1,9 +1,18 @@
 (() => {
   'use strict';
 
-  if (window.__igUnfollowContentLoaded) {
+  const IG_CONTENT_VERSION = 2;
+  if (window.__igUnfollowContentVersion === IG_CONTENT_VERSION) {
     return;
   }
+  if (typeof window.__igUnfollowCleanup === 'function') {
+    try {
+      window.__igUnfollowCleanup();
+    } catch {
+      // Ignore cleanup errors from older injected versions.
+    }
+  }
+  window.__igUnfollowContentVersion = IG_CONTENT_VERSION;
   window.__igUnfollowContentLoaded = true;
 
   const Engine = window.IGUnfollowEngine;
@@ -342,7 +351,7 @@
     return mode === 'follow' ? followController : unfollowController;
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  function onRuntimeMessage(message, _sender, sendResponse) {
     if (!message || typeof message.type !== 'string') {
       return false;
     }
@@ -409,5 +418,24 @@
 
     sendResponse(result);
     return false;
-  });
+  }
+
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
+  window.__igUnfollowCleanup = () => {
+    try {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    } catch {
+      // Ignore listener removal errors.
+    }
+    try {
+      unfollowController.stop();
+      followController.stop();
+    } catch {
+      // Ignore controller stop errors.
+    }
+    if (hudElements && hudElements.host && hudElements.host.parentNode) {
+      hudElements.host.parentNode.removeChild(hudElements.host);
+    }
+  };
 })();

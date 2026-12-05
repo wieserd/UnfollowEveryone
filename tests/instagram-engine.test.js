@@ -946,3 +946,30 @@ test('isFollowersContext and Instagram createFollowBackController follow back in
   assert.equal(st.stats.failed, 0);
   assert.deepEqual(followed, ['new_friend', 'private_fan']);
 });
+
+test('detects Instagram Followers modal when heading is in a plain <div>/<span> instead of h1-h3', () => {
+  const plainHeadingSpan = {
+    textContent: 'Followers',
+    closest: (sel) => (sel === SELECTORS.dialog ? modalDialog : null),
+    querySelector: () => null,
+  };
+  const modalDialog = {
+    isConnected: true,
+    querySelectorAll(sel) {
+      if (sel === SELECTORS.heading) return [];
+      if (sel === 'div, span') return [plainHeadingSpan];
+      if (sel === 'button, [role="button"]') return [];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const doc = {
+    querySelectorAll: (sel) => (sel === SELECTORS.dialog ? [modalDialog] : []),
+  };
+  const win = {
+    location: { href: 'https://www.instagram.com/myaccount/' },
+  };
+
+  assert.equal(isFollowersContext(win.location.href, doc, win), true);
+  assert.equal(isFollowingContext(win.location.href, doc, win), false);
+});
