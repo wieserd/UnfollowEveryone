@@ -1,20 +1,20 @@
 # UnfollowEveryone
 
-A Manifest V3 Chrome extension for safely **unfollowing everyone** on your X (Twitter) Following page or **deleting all posts & reposts** from your X profile (`x.com/USERNAME`) sequentially.
+A Manifest V3 Chrome extension for safely **unfollowing everyone** on **X (Twitter)** or **Instagram**, or **deleting all posts & reposts** from your X profile (`x.com/USERNAME`) sequentially.
 
 ## Features
 
-- **Two Cleanup Modes in One Extension**:
-  - **Unfollow**: Sequentially unfollows accounts on `x.com/<handle>/following` with whitelist support and an option to keep followers.
-  - **Delete Posts**: Sequentially deletes your posts (and optionally undoes reposts) on `x.com/USERNAME`, supporting both classic `[data-testid]` selectors and X's Base-UI / Tailwind DOM (`x-button-slot` menu triggers, `[id^="base-ui-"]`, and `.relative.min-w-0.flex-1` menu items).
-- **Automatic Downward Scrolling**: Queries the live virtualized DOM after each item, scrolls downward automatically, waits patiently for `[role="progressbar"]` loading spinners, and nudges infinite scroll when reaching the bottom.
+- **Three Cleanup Modes in One Extension**:
+  - **X Unfollow**: Sequentially unfollows accounts on `x.com/<handle>/following` with whitelist support and an option to keep followers.
+  - **X Delete**: Sequentially deletes your posts (and optionally undoes reposts) on `x.com/USERNAME`, supporting both classic `[data-testid]` selectors and X's Base-UI / Tailwind DOM (`x-button-slot` menu triggers, `[id^="base-ui-"]`, and `.relative.min-w-0.flex-1` menu items).
+  - **Instagram**: Sequentially unfollows accounts in your Instagram Following modal or `/following/` page with **Exceptions (Do Not Unfollow)** chips, live exception syncing, and automatic modal scrolling.
 - **Persistent In-Page Execution**: Runs inside the page content script so closing the popup never stops execution, with a Shadow DOM floating mini-HUD pill, live toolbar badge/tooltip, and popup polling.
 - **Safety Controls**:
-  - **Dry Run** mode to preview actions without unfollowing or deleting anything.
-  - **Whitelist / Keyword Exclusion**: Keep specific handles (Unfollow mode) or posts containing specified keywords (Delete Posts mode).
+  - **Dry Run** mode to simulate actions before making real changes.
+  - **Whitelist / Exceptions / Keyword Exclusion**: Keep specific handles on X, manage protected `@username` chips on Instagram (supporting `@handle`, lists, and profile URLs), or keep X posts containing keywords.
   - **Max Cap** per run (`0` = all).
-  - **Rate-Limit Auto-Pause** when X shows a rate-limit toast notification.
-  - **Navigation Guard** that stops automatically if you leave `/following` or your profile page.
+  - **Rate-Limit Auto-Pause** when X or Instagram displays a rate-limit / action-block warning.
+  - **Context Guard** that stops automatically if you navigate away or close the Following modal.
 
 ## Installation
 
@@ -32,31 +32,40 @@ git clone https://github.com/wieserd/UnfollowEveryone.git
 
 ## Usage & Settings
 
-### Unfollow Mode
-1. Open your **Following** page (`https://x.com/<your_handle>/following`).
+### X Unfollow Mode
+1. Open your X **Following** page (`https://x.com/<your_handle>/following`).
 2. Configure **Delay**, **Max unfollows**, **Skip accounts that follow you back**, **Dry Run**, or **Whitelist**.
 3. Click **Start Unfollowing** and confirm.
 
-### Delete Posts Mode
-1. Open your **Profile** page (`https://x.com/<your_handle>` or `/with_replies`, `/media`, `/highlights`).
-2. Switch to the **Delete Posts** tab in the popup (auto-selected when you are on your profile).
+### X Delete Mode
+1. Open your X **Profile** page (`https://x.com/<your_handle>` or `/with_replies`, `/media`, `/highlights`).
+2. Select the **X Delete** tab (auto-selected when you are on your X profile).
 3. Configure **Delay**, **Max posts**, **Also undo reposts (retweets)** (enabled by default), **Dry Run**, or **Keep posts containing keywords**.
 4. Click **Start Deleting Posts** and confirm.
+
+### Instagram Mode
+1. Open `instagram.com`, go to your profile, and click **Following** to open your Following list modal (or click **Open Following List** from the popup).
+2. Select the **Instagram** tab (auto-selected when you are on Instagram).
+3. Add protected handles under **Exceptions (Do Not Unfollow)** using `@username`, comma/newline lists, or Instagram profile URLs.
+4. Configure **Delay** (default `3.0s`), **Max unfollows**, or **Dry Run**, then click **Start Unfollowing** and confirm.
 
 ## Project Structure
 
 ```text
 .
-├── manifest.json       # Chrome Extension Manifest V3 configuration
-├── engine.js           # Core sequential unfollow, delete posts, DOM detection, and scroll engine
-├── content.js          # In-page dual-mode controller host and Shadow DOM floating HUD
-├── background.js       # Service worker for toolbar badge and tooltip updates
-├── popup.html          # Dual-tab extension popup markup
-├── popup.css           # Dark-mode popup styling
-├── popup.js            # Popup tab switching, state sync, settings persistence, and controls
-├── icons/              # Extension icons (16x16, 48x48, 128x128)
+├── manifest.json             # Chrome Extension Manifest V3 configuration (X + Instagram)
+├── engine.js                 # Core sequential X Unfollow & Delete Posts engine
+├── content.js                # X content script host and Shadow DOM floating HUD
+├── instagram-engine.js       # Core sequential Instagram Unfollow engine & exception parser
+├── instagram-content.js      # Instagram content script host and Shadow DOM floating HUD
+├── background.js             # Service worker for toolbar badge and tooltip updates
+├── popup.html                # Three-tab extension popup markup
+├── popup.css                 # Dark-mode popup styling (X + Instagram theme accents)
+├── popup.js                  # Popup tab switching, state sync, settings persistence, and controls
+├── icons/                    # Extension icons (16x16, 48x48, 128x128)
 └── tests/
-    └── engine.test.js  # Node.js unit tests for engine.js
+    ├── engine.test.js            # Node.js unit tests for engine.js (X Unfollow & Delete Posts)
+    └── instagram-engine.test.js  # Node.js unit tests for instagram-engine.js
 ```
 
 ## Testing
@@ -64,12 +73,12 @@ git clone https://github.com/wieserd/UnfollowEveryone.git
 Requires Node.js 18+:
 
 ```bash
-node --test tests/engine.test.js
+node --test tests/engine.test.js tests/instagram-engine.test.js
 ```
 
 ## Disclaimer
 
-This tool automates interactions in your own browser session. Deleting posts and unfollowing accounts cannot be undone—test with **Dry Run** first and use reasonable delays to avoid triggering X's rate limits.
+This tool automates interactions in your own browser session. Deleting posts and unfollowing accounts cannot be undone—test with **Dry Run** first and use reasonable delays to avoid triggering X or Instagram rate limits.
 
 ## License
 

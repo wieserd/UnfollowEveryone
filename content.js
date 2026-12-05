@@ -38,6 +38,7 @@
     const deleteState = deleteController.getState();
     const activeMode = resolveActiveMode(unfollowState, deleteState);
     return {
+      platform: 'x',
       activeMode,
       url,
       onFollowingPage: Engine.isFollowingPage(url),

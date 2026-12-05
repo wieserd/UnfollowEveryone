@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UnfollowEveryone — X / Twitter Manager</title>
+  <title>UnfollowEveryone — X &amp; Instagram</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="app">
+  <div id="appRoot" class="app">
     <header class="header">
       <div class="brand">
         <img src="icons/icon48.png" alt="Extension icon" class="logo" />
         <div>
           <h1>UnfollowEveryone</h1>
-          <p class="subtitle">X / Twitter Cleanup Manager</p>
+          <p id="headerSubtitle" class="subtitle">X &amp; Instagram Cleanup Manager</p>
         </div>
       </div>
       <span id="statusBadge" class="badge idle">Idle</span>
@@ -21,10 +21,13 @@
 
     <nav class="tabs" role="tablist" aria-label="Mode">
       <button id="tabUnfollow" type="button" class="tab-btn active" role="tab" aria-selected="true">
-        Unfollow
+        X Unfollow
       </button>
       <button id="tabDelete" type="button" class="tab-btn" role="tab" aria-selected="false">
-        Delete Posts
+        X Delete
+      </button>
+      <button id="tabInstagram" type="button" class="tab-btn" role="tab" aria-selected="false">
+        Instagram
       </button>
     </nav>
 
@@ -72,7 +75,7 @@
     </section>
 
     <section id="unfollowSettingsCard" class="card settings-card">
-      <h2>Unfollow Settings</h2>
+      <h2>X Unfollow Settings</h2>
 
       <div class="field-row">
         <label class="field">
@@ -102,7 +105,7 @@
     </section>
 
     <section id="deleteSettingsCard" class="card settings-card hidden">
-      <h2>Delete Posts Settings</h2>
+      <h2>X Delete Posts Settings</h2>
 
       <div class="field-row">
         <label class="field">
@@ -131,6 +134,57 @@
       </label>
     </section>
 
+    <section id="igExceptionsCard" class="card exceptions-card hidden">
+      <div class="section-header">
+        <div class="section-title-group">
+          <h2>Exceptions (Do Not Unfollow)</h2>
+          <span id="igExceptionsCount" class="count-pill">0</span>
+        </div>
+        <button id="igClearExceptionsBtn" type="button" class="link-btn hidden">Clear all</button>
+      </div>
+
+      <div class="exception-input-row">
+        <input
+          id="igExceptionInput"
+          type="text"
+          placeholder="@username, list, or profile URL"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="igAddExceptionBtn" type="button" class="btn secondary small">Add</button>
+      </div>
+
+      <p id="igExceptionHint" class="hint-text hidden"></p>
+
+      <div id="igExceptionsList" class="chip-list">
+        <span class="chip-empty">No exceptions added yet.</span>
+      </div>
+    </section>
+
+    <section id="igSettingsCard" class="card settings-card hidden">
+      <h2>Instagram Settings</h2>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Delay (seconds)</span>
+          <input id="igDelayInput" type="number" min="1" max="30" step="0.5" value="3.0" />
+        </label>
+        <label class="field">
+          <span>Max unfollows (0 = all)</span>
+          <input id="igMaxUnfollowsInput" type="number" min="0" step="1" value="0" placeholder="0" />
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="igDryRunInput" type="checkbox" />
+        <span>Dry Run (simulate without unfollowing)</span>
+      </label>
+
+      <p class="safety-note">
+        Tip: Instagram enforces strict action limits. Keep delay at 3s+ or use a max unfollow cap per session.
+      </p>
+    </section>
+
     <section class="card log-card">
       <div class="log-header">
         <h2>Activity Log</h2>
@@ -142,6 +196,7 @@
     </section>
   </div>
 
+  <script src="instagram-engine.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

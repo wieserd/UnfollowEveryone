@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "X / Twitter Unfollow Everyone",
+  "name": "UnfollowEveryone — X & Instagram",
   "version": "1.0.0",
-  "description": "Safely unfollow everyone on X (Twitter) or delete all posts & reposts from your profile sequentially with pause/resume, filters, and rate-limit protection.",
+  "description": "Safely unfollow everyone on X (Twitter) or Instagram, or delete all posts & reposts on X sequentially with filters, exceptions, pause/resume, and rate-limit protection.",
   "permissions": [
     "activeTab",
     "storage",
@@ -10,7 +10,9 @@
   ],
   "host_permissions": [
     "https://x.com/*",
-    "https://twitter.com/*"
+    "https://twitter.com/*",
+    "https://www.instagram.com/*",
+    "https://instagram.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -37,6 +39,17 @@
       "js": [
         "engine.js",
         "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*"
+      ],
+      "js": [
+        "instagram-engine.js",
+        "instagram-content.js"
       ],
       "run_at": "document_idle"
     }
